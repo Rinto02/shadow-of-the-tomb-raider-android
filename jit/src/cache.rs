@@ -267,12 +267,6 @@ impl DiskCache {
         let aot_loaded = if let Some(aot_path) = find_compatible_aot_bundle(&dir, arch, caps, tso, pe_sha16) {
             let (_, n, bytes) = load_cache_file(&aot_path, pe_size, arena, nt_table);
             if n > 0 {
-                eprintln!(
-                    "[jit] aot bundle path={} loaded={} bytes={}",
-                    aot_path.display(),
-                    n,
-                    bytes
-                );
             }
             n
         } else {
@@ -310,13 +304,6 @@ impl DiskCache {
             }
             f
         };
-
-        eprintln!(
-            "[jit] cache path={} loaded={} bytes={}",
-            path.display(),
-            loaded,
-            valid_len
-        );
 
         (
             Some(Self {

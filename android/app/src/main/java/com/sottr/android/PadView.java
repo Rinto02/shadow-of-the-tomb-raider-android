@@ -435,9 +435,6 @@ public class PadView extends View {
             int h = hit(e.getX(idx), e.getY(idx));
             if (!shown && h != -3) return false;
             if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
-            android.util.Log.d("SOTTRPad", "[input] touch hit=" + h
-                    + (h >= 0 ? " btn=" + btns[h].glyph + "/" + btns[h].label : "")
-                    + " ctx=" + contextMode + " x=" + (int) e.getX(idx) + " y=" + (int) e.getY(idx));
             if (h == -3) { shown = !shown; release(); invalidate(); return true; }
             owner.put(id, h);
             if (h == -2) { rsX0 = lookX = e.getX(idx); rsY0 = lookY = e.getY(idx); rsT0 = e.getEventTime(); rsMoved = false; }

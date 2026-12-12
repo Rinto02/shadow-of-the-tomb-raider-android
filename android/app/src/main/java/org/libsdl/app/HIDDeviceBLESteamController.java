@@ -242,7 +242,6 @@ class HIDDeviceBLESteamController extends BluetoothGattCallback implements HIDDe
                 if (!mIsConnected) {
                     // We are in the Bad Chromebook Place.  We can force a disconnect
                     // to try to recover.
-                    Log.v(TAG, "Chromebook: We are in a very bad state; the controller shows as connected in the underlying Bluetooth layer, but we never received a callback.  Forcing a reconnect.");
                     mIsReconnecting = true;
                     mGatt.disconnect();
                     mGatt = connectGatt(false);
@@ -250,11 +249,9 @@ class HIDDeviceBLESteamController extends BluetoothGattCallback implements HIDDe
                 }
                 else if (!isRegistered()) {
                     if (mGatt.getServices().size() > 0) {
-                        Log.v(TAG, "Chromebook: We are connected to a controller, but never got our registration.  Trying to recover.");
                         probeService(this);
                     }
                     else {
-                        Log.v(TAG, "Chromebook: We are connected to a controller, but never discovered services.  Trying to recover.");
                         mIsReconnecting = true;
                         mGatt.disconnect();
                         mGatt = connectGatt(false);
@@ -262,13 +259,11 @@ class HIDDeviceBLESteamController extends BluetoothGattCallback implements HIDDe
                     }
                 }
                 else {
-                    Log.v(TAG, "Chromebook: We are connected, and registered.  Everything's good!");
                     return;
                 }
                 break;
 
             case BluetoothProfile.STATE_DISCONNECTED:
-                Log.v(TAG, "Chromebook: We have either been disconnected, or the Chromebook BtGatt.ContextMap bug has bitten us.  Attempting a disconnect/reconnect, but we may not be able to recover.");
 
                 mIsReconnecting = true;
                 mGatt.disconnect();
@@ -276,7 +271,6 @@ class HIDDeviceBLESteamController extends BluetoothGattCallback implements HIDDe
                 break;
 
             case BluetoothProfile.STATE_CONNECTING:
-                Log.v(TAG, "Chromebook: We're still trying to connect.  Waiting a bit longer.");
                 break;
         }
 
@@ -307,15 +301,12 @@ class HIDDeviceBLESteamController extends BluetoothGattCallback implements HIDDe
             return false;
         }
 
-        Log.v(TAG, "probeService controller=" + controller);
 
         for (BluetoothGattService service : mGatt.getServices()) {
             if (service.getUuid().equals(steamControllerService)) {
-                Log.v(TAG, "Found Valve steam controller service " + service.getUuid());
 
                 for (BluetoothGattCharacteristic chr : service.getCharacteristics()) {
                     if (chr.getUuid().equals(inputCharacteristic)) {
-                        Log.v(TAG, "Found input characteristic");
                         // Start notifications
                         BluetoothGattDescriptor cccd = chr.getDescriptor(UUID.fromString("00002902-0000-1000-8000-00805f9b34fb"));
                         if (cccd != null) {
@@ -441,7 +432,6 @@ class HIDDeviceBLESteamController extends BluetoothGattCallback implements HIDDe
         //Log.v(TAG, "onServicesDiscovered status=" + status);
         if (status == 0) {
             if (gatt.getServices().size() == 0) {
-                Log.v(TAG, "onServicesDiscovered returned zero services; something has gone horribly wrong down in Android's Bluetooth stack.");
                 mIsReconnecting = true;
                 mIsConnected = false;
                 gatt.disconnect();
@@ -469,7 +459,6 @@ class HIDDeviceBLESteamController extends BluetoothGattCallback implements HIDDe
         if (characteristic.getUuid().equals(reportCharacteristic)) {
             // Only register controller with the native side once it has been fully configured
             if (!isRegistered()) {
-                Log.v(TAG, "Registering Steam Controller with ID: " + getId());
                 mManager.HIDDeviceConnected(getId(), getIdentifier(), getVendorId(), getProductId(), getSerialNumber(), getVersion(), getManufacturerName(), getProductName(), 0, 0, 0, 0, true);
                 setRegistered();
             }
@@ -499,7 +488,6 @@ class HIDDeviceBLESteamController extends BluetoothGattCallback implements HIDDe
             boolean hasWrittenInputDescriptor = true;
             BluetoothGattCharacteristic reportChr = chr.getService().getCharacteristic(reportCharacteristic);
             if (reportChr != null) {
-                Log.v(TAG, "Writing report characteristic to enter valve mode");
                 reportChr.setValue(enterValveMode);
                 gatt.writeCharacteristic(reportChr);
             }

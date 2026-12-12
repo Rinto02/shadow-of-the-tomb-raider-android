@@ -70,6 +70,7 @@ static void on_fault(int sig, siginfo_t *si, void *uc)
     extern uint64_t w64_jit_lookup_host_pc(size_t host_pc, size_t *off_out);
     if (hpc) gva = w64_jit_lookup_host_pc((size_t)(uintptr_t)hpc, &goff);
 #endif
+    { extern void w64_log_set_force(int); w64_log_set_force(1); }
     w64_log("[CRASH] signal %d addr=%p host_pc=%p (%s in %s) lr=%#llx sp=%#llx guest_fn=%#llx+%#zx last_hostfn=%s",
             sig, si ? si->si_addr : NULL, hpc, hsym, hobj, lr, sp,
             (unsigned long long)gva, goff, w64_current_hostfn());
@@ -740,6 +741,7 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     mkdir(w64_userdir, 0777);
     setenv("DXVK_STATE_CACHE_PATH", w64_userdir, 0);
     setenv("DXVK_LOG_PATH", w64_userdir, 0);
+    setenv("DXVK_LOG_LEVEL", "none", 0); /* errors-only release: no DXVK log file churn */
     {
         const char *mcache_env = getenv("SOTTR_MESA_CACHE_DIR");
         char mcache[1200];

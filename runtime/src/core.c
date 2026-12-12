@@ -22,16 +22,43 @@ int w64_trace;
 extern uint64_t es3_eh_image_base;
 
 /* ------------------------------------------------------------------ logging */
+/* Release builds are errors-only: the verbose runtime logger (341 call
+ * sites, several per frame) cost FPS and heat on device. w64_log() drops
+ * everything except error-looking lines unless W64_LOG=1 opts back into
+ * full diagnosis (e.g. via debug.sottrrecomp.env=W64_LOG=1). The check
+ * runs on the format literal before any formatting/mutex/file work, so
+ * suppressed calls are near-free. w64_log_error() always emits. */
 static pthread_mutex_t g_log_mu = PTHREAD_MUTEX_INITIALIZER;
 static FILE *g_logf;
+static int g_log_verbose = -1;
+static int g_log_force; /* set by fatal/crash paths so backtraces survive */
 
-void w64_log(const char *fmt, ...)
+static int log_verbose(void)
+{
+    if (g_log_verbose < 0) {
+        const char *e = getenv("W64_LOG");
+        g_log_verbose = e && *e && strcmp(e, "0") != 0;
+    }
+    return g_log_verbose;
+}
+
+static int log_is_error(const char *fmt)
+{
+    static const char *const marks[] = {
+        "FATAL", "CRASH", "error", "Error", "ERROR", "fail", "Fail",
+        "cannot", "unable", "abort", "exception", "invalid", "denied",
+    };
+    for (size_t i = 0; i < sizeof marks / sizeof *marks; i++)
+        if (strstr(fmt, marks[i])) return 1;
+    return 0;
+}
+
+void w64_log_set_force(int on) { g_log_force = on; }
+
+static void log_emit(const char *fmt, va_list ap)
 {
     char buf[2048];
-    va_list ap;
-    va_start(ap, fmt);
     vsnprintf(buf, sizeof buf, fmt, ap);
-    va_end(ap);
     pthread_mutex_lock(&g_log_mu);
 #ifdef __ANDROID__
     __android_log_write(ANDROID_LOG_INFO, "SOTTRRecomp", buf);
@@ -44,6 +71,23 @@ void w64_log(const char *fmt, ...)
     }
     if (g_logf) { fputs(buf, g_logf); if (buf[0] && buf[strlen(buf) - 1] != '\n') fputc('\n', g_logf); fflush(g_logf); }
     pthread_mutex_unlock(&g_log_mu);
+}
+
+void w64_log(const char *fmt, ...)
+{
+    if (!g_log_force && !log_verbose() && !log_is_error(fmt)) return;
+    va_list ap;
+    va_start(ap, fmt);
+    log_emit(fmt, ap);
+    va_end(ap);
+}
+
+void w64_log_error(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    log_emit(fmt, ap);
+    va_end(ap);
 }
 
 /* Return addresses on the guest stack, filtered to the image: an approximate
@@ -96,7 +140,8 @@ void w64_fatal(CPU *c, const char *fmt, ...)
     va_start(ap, fmt);
     vsnprintf(buf, sizeof buf, fmt, ap);
     va_end(ap);
-    w64_log("FATAL: %s", buf);
+    w64_log_set_force(1);
+    w64_log_error("FATAL: %s", buf);
     w64_backtrace(c);
     fflush(stderr);
     _exit(3);

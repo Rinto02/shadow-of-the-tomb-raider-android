@@ -299,8 +299,8 @@ void hp_dxvk_log(int level, const char *line)
 {
 #ifdef __ANDROID__
     static int min = -1;
-    if (min < 0) { const char *e = getenv("HP_DXVK_LOG"); min = e && *e ? atoi(e) : 3; }   /* 2 = info */
-    if (level >= min) w64_log("[dxvk] %s", line);
+    if (min < 0) { const char *e = getenv("HP_DXVK_LOG"); min = e && *e ? atoi(e) : 4; }   /* 2 = info, 3 = warn, 4 = error */
+    if (level >= min) w64_log_error("[dxvk] %s", line);
 #else
     (void)level; (void)line;
 #endif

@@ -2,6 +2,15 @@
 
 All entries below are for **Shadow of the Tomb Raider** on Android. (This project was forked from an earlier MIT-licensed Android recompilation runtime; that project's changelog and benchmarks described a different game, did not apply here, and have been removed.)
 
+## v1.0.1 (2026-12-12)
+
+- **All loggers disabled (errors only)** for FPS/heat: runtime `w64_log` drops verbose lines before formatting (opt back in with `W64_LOG=1`), watchdog thread dumps and input logging no longer default on, DXVK log level `none` (errors still surface), JIT info prints and Java/SDL verbose logs removed. Crash/fatal lines and backtraces are always kept.
+- Eclipse launcher design (3 categories: Choose Game → "✓ Game Imported", Graphics & Controls, Exit), new eclipse/Lara launcher icon, bottom hint text removed.
+- Full on-screen controller customization: drag anywhere, per-element resize (D-pad 4 bound as one group, joystick separate), opacity, reset; rectangle LB/LT/RB/RT (LB first); gamepad-connected name popup top-right; Tweaks gamepad management.
+- SDL entry resolved by soname + uncompressed/page-aligned native libraries.
+- All RE2/Resident Evil/Umbrella leftovers removed; SOTTR icon in README.
+- Gameplay proof screenshots + test device (**Redmi Turbo 4 Pro · Snapdragon 8s Gen 4 · Adreno 825 · 12/256 GB · Android 17**) in all MD files: menu 22 FPS, cutscenes 24–26, gameplay 16–26 (GPU-bound; 540p/low recommended, stutter/heat at 720p known).
+
 ## v1.0 (2026-12-12)
 
 - Package renamed `com.sottr.android` (namespace, applicationId, Java package, JNI symbols, data/media paths). Clean install required: Android treats it as a new app, so game data must be re-imported (or moved to `Android/data/com.sottr.android/` + `Android/media/com.sottr.android/`).

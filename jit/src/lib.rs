@@ -104,15 +104,7 @@ impl JitEngine {
 
         let func: SeNtFn64 = unsafe { core::mem::transmute(ptr) };
         self.nt_table.insert_tagged(target, func, has_eh);
-        let n = self.compiled_count.fetch_add(1, Ordering::Relaxed) + 1;
-        if n <= 8 || (n & (n - 1)) == 0 {
-            eprintln!(
-                "[jit] compiled count={n} target=0x{target:x} insns={} bytes={} eh={}",
-                decoded.instructions.len(),
-                patched.len(),
-                has_eh as u8
-            );
-        }
+        self.compiled_count.fetch_add(1, Ordering::Relaxed);
         Some((func, has_eh))
     }
 }
@@ -204,18 +196,6 @@ pub unsafe extern "C" fn w64_jit_init(
     );
     eng.cache_loaded_count.store(loaded as u64, Ordering::Relaxed);
     *eng.cache.write().unwrap() = dc;
-
-    eprintln!(
-        "[jit] init base=0x{:x} size=0x{:x} code=0x{:x}..0x{:x} pdata={} eh={} cached={} sha16={}",
-        pe.base,
-        pe.size,
-        pe.code_lo,
-        pe.code_hi,
-        pe.pdata.len(),
-        pe.eh_funcs.len(),
-        loaded,
-        pe_sha16
-    );
     let mut imgs = eng.images.write().unwrap();
     imgs.clear();
     imgs.push(pe);
@@ -233,15 +213,6 @@ pub unsafe extern "C" fn w64_jit_add_image(
     }
     let eng = engine();
     let pe = MappedPe::from_memory(image_base, image_bytes, image_size);
-    eprintln!(
-        "[jit] add_image base=0x{:x} size=0x{:x} code=0x{:x}..0x{:x} pdata={} eh={}",
-        pe.base,
-        pe.size,
-        pe.code_lo,
-        pe.code_hi,
-        pe.pdata.len(),
-        pe.eh_funcs.len()
-    );
     eng.images.write().unwrap().push(pe);
     0
 }

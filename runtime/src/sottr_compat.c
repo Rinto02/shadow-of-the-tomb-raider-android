@@ -1031,8 +1031,8 @@ __attribute__((constructor(104))) static void sottr_compat_init(void)
     w64_register(sottr_compat_exports);
     /* Skip the Nixxes launcher popup; force the DX11 path. */
     if (!getenv("W64_ARGS")) setenv("W64_ARGS", "-nolauncher", 1);
-    if (!getenv("W64_WATCH")) setenv("W64_WATCH", "10", 1); /* hang diagnosis: thread dump every 10s */
-    if (!getenv("W64_INPUT_LOG")) setenv("W64_INPUT_LOG", "1", 1); /* input diagnosis: [u32-ri] etc. */
+    /* Watchdog/input logging OFF by default (release = errors-only, FPS/heat);
+     * opt back in with W64_WATCH=<s> / W64_INPUT_LOG=1 / W64_LOG=1. */
     /* DX11 selection lives under the Eidos Montreal registry key (string
      * verified in SOTTR.exe). Value name is unverified: seed both the
      * plain and $-prefixed spellings seen in the binary, DWORD 0 = DX11. */

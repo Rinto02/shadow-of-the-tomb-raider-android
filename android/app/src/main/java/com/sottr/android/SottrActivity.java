@@ -135,7 +135,6 @@ public class SottrActivity extends SDLActivity {
                 }
                 if (out.exists()) out.delete();
                 if (tmp.renameTo(out)) {
-                    Log.i("SOTTRRecomp", "Seeded bundled ARM64 AOT bundle: " + out.getName() + " (" + (out.length() >> 20) + " MiB)");
                 }
             }
         } catch (Throwable t) {
@@ -323,7 +322,6 @@ public class SottrActivity extends SDLActivity {
             int w = Math.max(dm.widthPixels, dm.heightPixels), h = Math.min(dm.widthPixels, dm.heightPixels);
             if (w > maxW) {
                 int sw = maxW, sh = Math.round((float) h * maxW / w / 16f) * 16;
-                Log.i("SOTTRRecomp", "render surface " + sw + "x" + sh + " (display " + w + "x" + h + ")");
                 mSurface.setLayoutParams(new RelativeLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
                 mSurface.getHolder().setFixedSize(sw, sh);
                 nativeSetenv("W64_RENDER_SIZE", sw + "x" + sh);
