@@ -4,6 +4,7 @@
 #   - SDL 3.2.12 (zlib, Android window/input/gamepad/audio)
 #   - libadrenotools (BSD-2-Clause, custom Vulkan driver loader)
 #   - Mesa Turnip v26.0.0-R8 GMEM (MIT, Adreno 6xx/7xx Vulkan driver)
+#   - ZeroFG (Apache-2.0, Vulkan frame generation) pinned 2d15f6e
 set -e
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 TP=$ROOT/third_party
@@ -46,6 +47,12 @@ if [ ! -f stb/stb_vorbis.c ]; then
   echo "fetch stb_vorbis.c"
   mkdir -p stb
   get https://raw.githubusercontent.com/nothings/stb/master/stb_vorbis.c stb/stb_vorbis.c
+fi
+
+if [ ! -d ZeroFG/.git ]; then
+  echo "fetch ZeroFG"
+  git clone -q https://github.com/hy300leosquizz-ctrl/ZeroFG.git ZeroFG
+  git -C ZeroFG checkout -q 2d15f6e
 fi
 
 echo "third_party ready"

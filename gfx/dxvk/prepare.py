@@ -981,9 +981,14 @@ replace("src/dxgi/dxgi_adapter.cpp",
 # ---- Custom Vulkan driver hook (libadrenotools / Turnip / user custom .zip/.so) ----------------
 replace("src/vulkan/vulkan_loader.cpp",
         "  static const PFN_vkGetInstanceProcAddr GetInstanceProcAddr = vkGetInstanceProcAddr;\n",
-        "  static PFN_vkGetInstanceProcAddr GetInstanceProcAddr = vkGetInstanceProcAddr;\n"
+        "  static PFN_vkGetInstanceProcAddr GetInstanceProcAddrRaw = vkGetInstanceProcAddr;\n"
+        "  extern \"C\" PFN_vkVoidFunction sottr_zerofg_gipa(void* real, VkInstance inst, const char* name);\n"
+        "  static PFN_vkVoidFunction VKAPI_CALL sottrGipa(VkInstance inst, const char* name) {\n"
+        "    return sottr_zerofg_gipa(reinterpret_cast<void*>(GetInstanceProcAddrRaw), inst, name);\n"
+        "  }\n"
+        "  static PFN_vkGetInstanceProcAddr GetInstanceProcAddr = sottrGipa;\n"
         "  extern \"C\" void dxvkAndroidSetInstanceProcAddr(void* entry) {\n"
-        "    if (entry) GetInstanceProcAddr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(entry);\n"
+        "    if (entry) GetInstanceProcAddrRaw = reinterpret_cast<PFN_vkGetInstanceProcAddr>(entry);\n"
         "  }\n")
 
 # ---- Adreno TBDR & GPU optimization A/B switches + HP_GPU_PROF hardware timestamp profiler ----

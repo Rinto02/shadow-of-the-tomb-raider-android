@@ -2,6 +2,10 @@
 
 All entries below are for **Shadow of the Tomb Raider** on Android. (This project was forked from an earlier MIT-licensed Android recompilation runtime; that project's changelog and benchmarks described a different game, did not apply here, and have been removed.)
 
+## Unreleased — ZeroFG frame generation (2026-12-12)
+
+- **ZeroFG Frame Generation switch** in Graphics & Controls: Off (default) / x2 / x3 / x4, cycling. ZeroFG (hy300leosquizz-ctrl, Apache-2.0, fetched pinned `2d15f6e` at build time) records interpolation work into our command buffer; the presenter hook (`gfx/dxvk/zerofg_presenter.cpp`, interposed on DXVK's Vulkan loader entry) copies each real frame to a 2-slot history, acquires extra swapchain images, generates the in-between frames (ReallyZero economy engine), presents them first under FIFO with pacing, then the real frame. Off is a pure pass-through; any failure fails open to normal presentation and disables frame generation for the session. Experimental: adds GPU work/heat and one frame of latency; best with the 30 FPS cap. Not device-verified yet.
+
 ## Unreleased — Graphics compression switches (2026-12-12)
 
 - **12 individual graphics-compression switches** in Graphics & Controls, each forcing one real game registry value (`HKCU\Software\Eidos Montreal\Shadow of the Tomb Raider\Graphics`, names verified against a PC registry dump) at launch — ON = cheap value, OFF = normal value: Resolution Scale 100/75/50% (`ResolutionModifier` 1000/750/500, default 100%), Texture Quality Low, Shadow Quality Low, Contact Shadows Off, Ambient Occlusion Off, Anti-Aliasing SMAA (no MSAA; DXVK `disableMsaa` already on), Anisotropic Trilinear, FidelityFX CAS Sharpening, Volumetric Lighting Off, Tessellation Off, Screen Reflections Off, Level of Detail Low. All default on except scale. No frame-generation/FSR-upscaling switch: not supported in this DX11 build (DLSS/XeSS are DX12-only); CAS is the supported sharpening companion to resolution scale. Not device-verified yet.

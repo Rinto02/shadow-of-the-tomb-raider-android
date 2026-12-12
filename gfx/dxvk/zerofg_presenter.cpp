@@ -1,0 +1,673 @@
+// zerofg_presenter.cpp - ZeroFG frame generation presenter hook for the DXVK swapchain.
+//
+// ZeroFG (https://github.com/hy300leosquizz-ctrl/ZeroFG, Apache-2.0 OR
+// GPL-2.0-or-later; used here under Apache-2.0) is a Vulkan frame-generation
+// engine: it records interpolation work into a host command buffer and never
+// submits or presents itself. This file is the host presenter: DXVK's Vulkan
+// loader entry point (gfx/dxvk/prepare.py) routes vkGetInstanceProcAddr
+// through sottr_zerofg_gipa(), which interposes the swapchain/present calls.
+//
+// SOTTR_ZEROFG=2|3|4 enables x2/x3/x4 (launcher: Graphics & Controls ->
+// "ZeroFG Frame Generation", default Off). Off (or unset) is a pure
+// pass-through: no tracking, no extra work, identical behaviour to before.
+//
+// When on, each real present: copies the real frame into a 2-slot history
+// (the previous swapchain image may be re-rendered by DXVK, so it cannot be
+// read next frame), acquires multiplier-1 extra swapchain images, records
+// ZeroFG Interpolate(previous, current, phase) into each, presents the
+// generated frames first (FIFO + pacing sleep, so MAILBOX cannot drop them),
+// then presents the real frame. Every failure path fails open: the real frame
+// is presented normally and frame generation disables itself for the session.
+#ifdef __ANDROID__
+#define VK_USE_PLATFORM_ANDROID_KHR
+#include <vulkan/vulkan.h>
+#include <android/log.h>
+#include "zerofg/zerofg.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+
+namespace {
+
+#define ZLOG(...) __android_log_print(ANDROID_LOG_INFO, "SOTTRZeroFG", __VA_ARGS__)
+
+int multiplier() {
+  static int m = -1;
+  if (m < 0) {
+    const char* e = std::getenv("SOTTR_ZEROFG");
+    m = (e && *e) ? std::atoi(e) : 0;
+    if (m != 2 && m != 3 && m != 4) m = 0;
+    if (m) ZLOG("ZeroFG x%d requested", m);
+  }
+  return m;
+}
+
+struct State {
+  std::mutex mu;
+  PFN_vkGetInstanceProcAddr real_gipa = nullptr;
+  PFN_vkGetDeviceProcAddr real_gdpa = nullptr;
+  VkInstance instance = VK_NULL_HANDLE;
+  VkPhysicalDevice phys = VK_NULL_HANDLE;
+  VkDevice device = VK_NULL_HANDLE;
+  uint32_t api_version = VK_API_VERSION_1_0;
+  bool sync2_enabled = false;
+  bool storage_ext_enabled = false;
+  bool float16_enabled = false;
+  bool disabled = false;
+
+  VkSwapchainKHR swapchain = VK_NULL_HANDLE;
+  VkFormat format = VK_FORMAT_UNDEFINED;
+  VkExtent2D extent{0, 0};
+  std::vector<VkImage> images;
+  std::vector<VkImageView> views;
+
+  std::unique_ptr<zerofg::Interpolator> fg;
+  bool fg_tried = false;
+  VkExtent2D fg_extent{0, 0};
+  VkFormat fg_format = VK_FORMAT_UNDEFINED;
+
+  // 2-slot real-frame history (own images; swapchain images get reused).
+  VkImage hist[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
+  VkDeviceMemory hist_mem[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
+  VkImageView hist_view[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
+  bool hist_valid = false;   // previous slot holds a real frame
+  uint64_t seq = 0;
+
+  VkCommandPool pool = VK_NULL_HANDLE;
+  uint32_t pool_family = UINT32_MAX;
+  static constexpr int kCmds = 8;
+  VkCommandBuffer cmds[kCmds] = {};
+  VkFence fences[kCmds] = {};
+  int cmd_idx = 0;
+  // Ring of binary semaphores: a present-wait semaphore is consumed by the
+  // compositor asynchronously, so reuse only after many frames.
+  static constexpr int kSems = 64;
+  VkSemaphore sems[kSems] = {};
+  int sem_idx = 0;
+  std::unordered_map<VkQueue, uint32_t> queue_family;
+  double interval_ema_ms = 0;
+  std::chrono::steady_clock::time_point last_present{};
+  uint64_t generated = 0, skipped = 0;
+};
+State g;
+
+template <typename T> T real_fn(const char* name) {
+  return reinterpret_cast<T>(g.real_gipa(g.instance, name));
+}
+template <typename T> T dev_fn(const char* name) {
+  if (g.real_gdpa && g.device)
+    if (auto f = g.real_gdpa(g.device, name)) return reinterpret_cast<T>(f);
+  return real_fn<T>(name);
+}
+
+VkSemaphore next_sem() {
+  auto create = dev_fn<PFN_vkCreateSemaphore>("vkCreateSemaphore");
+  VkSemaphore& s = g.sems[g.sem_idx];
+  g.sem_idx = (g.sem_idx + 1) % State::kSems;
+  if (!s) {
+    VkSemaphoreCreateInfo ci{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+    if (create(g.device, &ci, nullptr, &s) != VK_SUCCESS) return VK_NULL_HANDLE;
+  }
+  return s;
+}
+
+void barrier(VkCommandBuffer cmd, VkImage img, VkImageLayout from, VkImageLayout to,
+             VkAccessFlags src, VkAccessFlags dst,
+             VkPipelineStageFlags ss, VkPipelineStageFlags ds) {
+  VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+  b.oldLayout = from; b.newLayout = to;
+  b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  b.image = img;
+  b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+  b.srcAccessMask = src; b.dstAccessMask = dst;
+  dev_fn<PFN_vkCmdPipelineBarrier>("vkCmdPipelineBarrier")(
+      cmd, ss, ds, 0, 0, nullptr, 0, nullptr, 1, &b);
+}
+
+bool make_history() {
+  if (g.hist[0]) return true;
+  auto create_img = dev_fn<PFN_vkCreateImage>("vkCreateImage");
+  auto get_req = dev_fn<PFN_vkGetImageMemoryRequirements>("vkGetImageMemoryRequirements");
+  auto alloc = dev_fn<PFN_vkAllocateMemory>("vkAllocateMemory");
+  auto bind = dev_fn<PFN_vkBindImageMemory>("vkBindImageMemory");
+  auto create_view = dev_fn<PFN_vkCreateImageView>("vkCreateImageView");
+  auto get_mem_props = real_fn<PFN_vkGetPhysicalDeviceMemoryProperties>(
+      "vkGetPhysicalDeviceMemoryProperties");
+  VkPhysicalDeviceMemoryProperties mp{};
+  get_mem_props(g.phys, &mp);
+  for (int i = 0; i < 2; i++) {
+    VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ci.imageType = VK_IMAGE_TYPE_2D;
+    ci.format = g.format;
+    ci.extent = {g.extent.width, g.extent.height, 1};
+    ci.mipLevels = 1; ci.arrayLayers = 1;
+    ci.samples = VK_SAMPLE_COUNT_1_BIT;
+    ci.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ci.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT |
+               VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    if (create_img(g.device, &ci, nullptr, &g.hist[i]) != VK_SUCCESS) return false;
+    VkMemoryRequirements req{};
+    get_req(g.device, g.hist[i], &req);
+    uint32_t type = UINT32_MAX;
+    for (uint32_t t = 0; t < mp.memoryTypeCount; t++)
+      if ((req.memoryTypeBits & (1u << t)) &&
+          (mp.memoryTypes[t].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) { type = t; break; }
+    if (type == UINT32_MAX) return false;
+    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    ai.allocationSize = req.size; ai.memoryTypeIndex = type;
+    if (alloc(g.device, &ai, nullptr, &g.hist_mem[i]) != VK_SUCCESS) return false;
+    if (bind(g.device, g.hist[i], g.hist_mem[i], 0) != VK_SUCCESS) return false;
+    VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    vi.image = g.hist[i]; vi.viewType = VK_IMAGE_VIEW_TYPE_2D; vi.format = g.format;
+    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    if (create_view(g.device, &vi, nullptr, &g.hist_view[i]) != VK_SUCCESS) return false;
+  }
+  return true;
+}
+
+void destroy_history() {
+  if (!g.device) return;
+  auto dv = dev_fn<PFN_vkDestroyImageView>("vkDestroyImageView");
+  auto di = dev_fn<PFN_vkDestroyImage>("vkDestroyImage");
+  auto df = dev_fn<PFN_vkFreeMemory>("vkFreeMemory");
+  for (int i = 0; i < 2; i++) {
+    if (g.hist_view[i]) dv(g.device, g.hist_view[i], nullptr);
+    if (g.hist[i]) di(g.device, g.hist[i], nullptr);
+    if (g.hist_mem[i]) df(g.device, g.hist_mem[i], nullptr);
+    g.hist_view[i] = VK_NULL_HANDLE; g.hist[i] = VK_NULL_HANDLE; g.hist_mem[i] = VK_NULL_HANDLE;
+  }
+  g.hist_valid = false;
+}
+
+bool ensure_fg() {
+  if (g.fg && g.fg_extent.width == g.extent.width &&
+      g.fg_extent.height == g.extent.height && g.fg_format == g.format)
+    return true;
+  if (!g.fg) {
+    if (g.fg_tried && !g.fg) return false;
+    g.fg_tried = true;
+    for (auto backend : {zerofg::Backend::kAuto, zerofg::Backend::kCompat}) {
+      zerofg::CreateInfo info;
+      info.vulkan.instance = g.instance;
+      info.vulkan.physical_device = g.phys;
+      info.vulkan.device = g.device;
+      info.vulkan.get_instance_proc_addr = g.real_gipa;
+      info.mode = zerofg::Mode::kReallyZero;  // economy engine: heat matters here
+      info.backend = backend;
+      info.frame_context_count = uint32_t(multiplier() + 2);
+      info.capabilities.effective_api_version = g.api_version;
+      info.capabilities.synchronization2_enabled = g.sync2_enabled;
+      info.capabilities.shader_storage_image_extended_formats_enabled = g.storage_ext_enabled;
+      info.capabilities.shader_float16_enabled = g.float16_enabled;
+      zerofg::Status st;
+      g.fg = zerofg::Interpolator::Create(info, &st);
+      if (g.fg) { ZLOG("ZeroFG interpolator created (backend %d)", int(backend)); break; }
+      ZLOG("ZeroFG create failed backend %d status %d", int(backend), int(st));
+    }
+    if (!g.fg) return false;
+  }
+  if (g.fg->Resize(g.extent.width, g.extent.height, g.format, g.format) != zerofg::Status::kSuccess) {
+    ZLOG("ZeroFG Resize %ux%u failed; disabling", g.extent.width, g.extent.height);
+    g.fg.reset();
+    return false;
+  }
+  g.fg_extent = g.extent; g.fg_format = g.format;
+  ZLOG("ZeroFG ready %ux%u format %d x%d", g.extent.width, g.extent.height,
+       int(g.format), multiplier());
+  return true;
+}
+
+bool ensure_cmds(VkQueue queue) {
+  auto it = g.queue_family.find(queue);
+  if (it == g.queue_family.end()) return false;
+  if (g.pool && g.pool_family == it->second) return true;
+  if (g.pool) return false;  // queue family changed: fail open
+  VkCommandPoolCreateInfo ci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+  ci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+  ci.queueFamilyIndex = it->second;
+  if (dev_fn<PFN_vkCreateCommandPool>("vkCreateCommandPool")(
+          g.device, &ci, nullptr, &g.pool) != VK_SUCCESS)
+    return false;
+  g.pool_family = it->second;
+  VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+  ai.commandPool = g.pool; ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+  ai.commandBufferCount = State::kCmds;
+  if (dev_fn<PFN_vkAllocateCommandBuffers>("vkAllocateCommandBuffers")(
+          g.device, &ai, g.cmds) != VK_SUCCESS)
+    return false;
+  VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+  fi.flags = VK_FENCE_CREATE_SIGNALED_BIT;
+  for (int i = 0; i < State::kCmds; i++)
+    if (dev_fn<PFN_vkCreateFence>("vkCreateFence")(g.device, &fi, nullptr, &g.fences[i]) != VK_SUCCESS)
+      return false;
+  return true;
+}
+
+VkResult present_one(VkQueue queue, uint32_t image_index, VkSemaphore wait) {
+  VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+  pi.waitSemaphoreCount = wait ? 1 : 0;
+  pi.pWaitSemaphores = wait ? &wait : nullptr;
+  pi.swapchainCount = 1;
+  pi.pSwapchains = &g.swapchain;
+  pi.pImageIndices = &image_index;
+  return dev_fn<PFN_vkQueuePresentKHR>("vkQueuePresentKHR")(queue, &pi);
+}
+
+// ---- interposed entry points -------------------------------------------------
+
+VkResult VKAPI_CALL wrap_CreateInstance(const VkInstanceCreateInfo* ci,
+                                        const VkAllocationCallbacks* alloc, VkInstance* out) {
+  VkResult r = real_fn<PFN_vkCreateInstance>("vkCreateInstance")(ci, alloc, out);
+  if (r == VK_SUCCESS && out && *out) {
+    g.instance = *out;
+    if (ci && ci->pApplicationInfo)
+      g.api_version = ci->pApplicationInfo->apiVersion;
+  }
+  return r;
+}
+
+VkResult VKAPI_CALL wrap_CreateDevice(VkPhysicalDevice phys, const VkDeviceCreateInfo* ci,
+                                      const VkAllocationCallbacks* alloc, VkDevice* out) {
+  // ZeroFG needs synchronization2 + shaderStorageImageExtendedFormats enabled
+  // on DXVK's device. Enable them (only when supported) in a copy of the
+  // create info; everything else is DXVK's, untouched.
+  VkDeviceCreateInfo copy = *ci;
+  VkPhysicalDeviceFeatures supported{};
+  real_fn<PFN_vkGetPhysicalDeviceFeatures>("vkGetPhysicalDeviceFeatures")(phys, &supported);
+  VkPhysicalDeviceFeatures feats{};
+  if (ci->pEnabledFeatures) feats = *ci->pEnabledFeatures;
+  if (supported.shaderStorageImageExtendedFormats) {
+    feats.shaderStorageImageExtendedFormats = VK_TRUE;
+    g.storage_ext_enabled = true;
+  }
+  copy.pEnabledFeatures = ci->pEnabledFeatures ? &feats : nullptr;
+
+  // Find / append Vulkan 1.2 + 1.3 feature structs in the pNext chain.
+  VkPhysicalDeviceVulkan12Features f12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+  VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+  bool have12 = false, have13 = false;
+  for (auto* p = static_cast<const VkBaseInStructure*>(ci->pNext); p; p = p->pNext) {
+    if (p->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES) have12 = true;
+    if (p->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES) have13 = true;
+  }
+  // Query support before claiming anything enabled.
+  VkPhysicalDeviceVulkan12Features sup12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+  VkPhysicalDeviceVulkan13Features sup13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+  VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+  sup12.pNext = &sup13; f2.pNext = &sup12;
+  if (auto get2 = real_fn<PFN_vkGetPhysicalDeviceFeatures2>("vkGetPhysicalDeviceFeatures2"))
+    get2(phys, &f2);
+  std::vector<const void*> chain;
+  // Rebuild chain as mutable copies is unsafe for unknown structs; instead
+  // walk DXVK's chain and set fields in place (DXVK owns it, call-scoped).
+  for (auto* p = const_cast<VkBaseOutStructure*>(
+           static_cast<const VkBaseOutStructure*>(ci->pNext)); p; p = p->pNext) {
+    if (p->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES &&
+        sup13.synchronization2) {
+      reinterpret_cast<VkPhysicalDeviceVulkan13Features*>(p)->synchronization2 = VK_TRUE;
+      g.sync2_enabled = true;
+    }
+    if (p->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES &&
+        sup12.shaderFloat16) {
+      reinterpret_cast<VkPhysicalDeviceVulkan12Features*>(p)->shaderFloat16 = VK_TRUE;
+      g.float16_enabled = true;
+    }
+  }
+  if (!have13 && g.api_version >= VK_API_VERSION_1_3 && sup13.synchronization2) {
+    f13.synchronization2 = VK_TRUE;
+    f13.pNext = const_cast<void*>(ci->pNext);
+    copy.pNext = &f13;
+    g.sync2_enabled = true;
+  }
+  (void)have12; (void)f12;
+  VkResult r = real_fn<PFN_vkCreateDevice>("vkCreateDevice")(phys, &copy, alloc, out);
+  if (r != VK_SUCCESS) {  // fail open: DXVK's original create info
+    g.sync2_enabled = g.storage_ext_enabled = g.float16_enabled = false;
+    r = real_fn<PFN_vkCreateDevice>("vkCreateDevice")(phys, ci, alloc, out);
+  }
+  if (r == VK_SUCCESS && out && *out) {
+    g.phys = phys; g.device = *out;
+    ZLOG("device captured api %u.%u sync2 %d storageExt %d f16 %d",
+         VK_API_VERSION_MAJOR(g.api_version), VK_API_VERSION_MINOR(g.api_version),
+         g.sync2_enabled, g.storage_ext_enabled, g.float16_enabled);
+  }
+  return r;
+}
+
+void VKAPI_CALL wrap_GetDeviceQueue(VkDevice dev, uint32_t family, uint32_t index, VkQueue* out) {
+  dev_fn<PFN_vkGetDeviceQueue>("vkGetDeviceQueue")(dev, family, index, out);
+  if (out && *out) g.queue_family[*out] = family;
+}
+void VKAPI_CALL wrap_GetDeviceQueue2(VkDevice dev, const VkDeviceQueueInfo2* info, VkQueue* out) {
+  dev_fn<PFN_vkGetDeviceQueue2>("vkGetDeviceQueue2")(dev, info, out);
+  if (out && *out && info) g.queue_family[*out] = info->queueFamilyIndex;
+}
+
+VkResult VKAPI_CALL wrap_CreateSwapchainKHR(VkDevice dev, const VkSwapchainCreateInfoKHR* ci,
+                                            const VkAllocationCallbacks* alloc,
+                                            VkSwapchainKHR* out) {
+  VkSwapchainCreateInfoKHR copy = *ci;
+  copy.imageUsage |= VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT |
+                     VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+  copy.presentMode = VK_PRESENT_MODE_FIFO_KHR;  // MAILBOX would drop generated frames
+  uint32_t want = uint32_t(multiplier()) + 3;
+  if (copy.minImageCount < want) copy.minImageCount = want;
+  VkResult r = dev_fn<PFN_vkCreateSwapchainKHR>("vkCreateSwapchainKHR")(dev, &copy, alloc, out);
+  if (r != VK_SUCCESS) {
+    ZLOG("augmented swapchain failed (%d); retrying original, ZeroFG off", int(r));
+    g.disabled = true;
+    return dev_fn<PFN_vkCreateSwapchainKHR>("vkCreateSwapchainKHR")(dev, ci, alloc, out);
+  }
+  std::lock_guard<std::mutex> lk(g.mu);
+  g.swapchain = *out;
+  g.format = ci->imageFormat;
+  g.extent = ci->imageExtent;
+  g.images.clear(); g.views.clear();
+  g.hist_valid = false;
+  destroy_history();  // extent/format may have changed
+  ZLOG("swapchain %ux%u format %d images>=%u FIFO", g.extent.width, g.extent.height,
+       int(g.format), copy.minImageCount);
+  return r;
+}
+
+void VKAPI_CALL wrap_DestroySwapchainKHR(VkDevice dev, VkSwapchainKHR sc,
+                                         const VkAllocationCallbacks* alloc) {
+  {
+    std::lock_guard<std::mutex> lk(g.mu);
+    if (sc == g.swapchain) {
+      auto dv = dev_fn<PFN_vkDestroyImageView>("vkDestroyImageView");
+      for (auto v : g.views) if (v) dv(dev, v, nullptr);
+      g.views.clear(); g.images.clear();
+      g.swapchain = VK_NULL_HANDLE;
+      g.hist_valid = false;
+    }
+  }
+  dev_fn<PFN_vkDestroySwapchainKHR>("vkDestroySwapchainKHR")(dev, sc, alloc);
+}
+
+VkResult VKAPI_CALL wrap_GetSwapchainImagesKHR(VkDevice dev, VkSwapchainKHR sc,
+                                               uint32_t* count, VkImage* images) {
+  VkResult r = dev_fn<PFN_vkGetSwapchainImagesKHR>("vkGetSwapchainImagesKHR")(
+      dev, sc, count, images);
+  if (r == VK_SUCCESS && images && count && sc == g.swapchain) {
+    std::lock_guard<std::mutex> lk(g.mu);
+    g.images.assign(images, images + *count);
+    auto dv = dev_fn<PFN_vkDestroyImageView>("vkDestroyImageView");
+    for (auto v : g.views) if (v) dv(dev, v, nullptr);
+    g.views.assign(*count, VK_NULL_HANDLE);
+    auto cv = dev_fn<PFN_vkCreateImageView>("vkCreateImageView");
+    for (uint32_t i = 0; i < *count; i++) {
+      VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+      vi.image = g.images[i]; vi.viewType = VK_IMAGE_VIEW_TYPE_2D; vi.format = g.format;
+      vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+      cv(dev, &vi, nullptr, &g.views[i]);
+    }
+    ZLOG("swapchain images: %u", *count);
+  }
+  return r;
+}
+
+VkResult VKAPI_CALL wrap_QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pi) {
+  auto real_present = dev_fn<PFN_vkQueuePresentKHR>("vkQueuePresentKHR");
+  std::lock_guard<std::mutex> lk(g.mu);
+  auto now = std::chrono::steady_clock::now();
+  if (g.last_present.time_since_epoch().count()) {
+    double ms = std::chrono::duration<double, std::milli>(now - g.last_present).count();
+    if (ms > 1 && ms < 200)
+      g.interval_ema_ms = g.interval_ema_ms ? g.interval_ema_ms * 0.8 + ms * 0.2 : ms;
+  }
+  g.last_present = now;
+
+  if (g.disabled || !pi || pi->swapchainCount != 1 ||
+      pi->pSwapchains[0] != g.swapchain || g.images.empty() ||
+      pi->pImageIndices[0] >= g.images.size() || !ensure_cmds(queue) ||
+      !make_history() || !ensure_fg()) {
+    if (!g.disabled) g.skipped++;
+    return real_present(queue, pi);
+  }
+  const int mult = multiplier();
+  const uint32_t real_idx = pi->pImageIndices[0];
+  const int cur_slot = int(g.seq % 2);
+  const int prev_slot = 1 - cur_slot;
+  const bool have_prev = g.hist_valid;
+
+  // Acquire extra images for the generated frames (non-blocking; skip FG if
+  // the swapchain has none free right now).
+  std::vector<uint32_t> extra_idx;
+  std::vector<VkSemaphore> extra_acquire_sems;
+  if (have_prev) {
+    auto acquire = dev_fn<PFN_vkAcquireNextImageKHR>("vkAcquireNextImageKHR");
+    for (int i = 0; i < mult - 1; i++) {
+      VkSemaphore s = next_sem();
+      uint32_t idx = 0;
+      VkResult ar = acquire(g.device, g.swapchain, 0, s, VK_NULL_HANDLE, &idx);
+      if (ar != VK_SUCCESS && ar != VK_SUBOPTIMAL_KHR) break;
+      extra_idx.push_back(idx);
+      extra_acquire_sems.push_back(s);
+    }
+  }
+
+  // Pick a free command buffer.
+  int ci = -1;
+  auto get_fence = dev_fn<PFN_vkGetFenceStatus>("vkGetFenceStatus");
+  for (int i = 0; i < State::kCmds; i++) {
+    int cand = (g.cmd_idx + i) % State::kCmds;
+    if (get_fence(g.device, g.fences[cand]) == VK_SUCCESS) { ci = cand; break; }
+  }
+  if (ci < 0) {  // GPU behind: present extras as duplicates is worse; fail open
+    g.skipped++;
+    // Acquired images must be presented to return them to the swapchain.
+    for (size_t i = 0; i < extra_idx.size(); i++)
+      present_one(queue, extra_idx[i], extra_acquire_sems[i]);
+    return real_present(queue, pi);
+  }
+  g.cmd_idx = (ci + 1) % State::kCmds;
+  VkCommandBuffer cmd = g.cmds[ci];
+  dev_fn<PFN_vkResetFences>("vkResetFences")(g.device, 1, &g.fences[ci]);
+  dev_fn<PFN_vkResetCommandBuffer>("vkResetCommandBuffer")(cmd, 0);
+  VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+  bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+  dev_fn<PFN_vkBeginCommandBuffer>("vkBeginCommandBuffer")(cmd, &bi);
+
+  // Copy the real frame into history (layout PRESENT_SRC -> TRANSFER_SRC -> back).
+  VkImage real_img = g.images[real_idx];
+  barrier(cmd, real_img, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+          VK_ACCESS_MEMORY_READ_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+          VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+  barrier(cmd, g.hist[cur_slot], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+          0, VK_ACCESS_TRANSFER_WRITE_BIT,
+          VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+  VkImageCopy region{};
+  region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+  region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+  region.extent = {g.extent.width, g.extent.height, 1};
+  dev_fn<PFN_vkCmdCopyImage>("vkCmdCopyImage")(
+      cmd, real_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+      g.hist[cur_slot], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+  barrier(cmd, real_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+          VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_MEMORY_READ_BIT,
+          VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
+  barrier(cmd, g.hist[cur_slot], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
+          VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+          VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+  if (have_prev)
+    barrier(cmd, g.hist[prev_slot], VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
+            VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_READ_BIT,
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+
+  bool gen_ok = have_prev && !extra_idx.empty();
+  if (gen_ok) {
+    zerofg::Image prev{}, cur{};
+    prev.image = g.hist[prev_slot]; prev.view = g.hist_view[prev_slot];
+    prev.layout = VK_IMAGE_LAYOUT_GENERAL; prev.format = g.format;
+    prev.width = g.extent.width; prev.height = g.extent.height;
+    prev.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
+    prev.sequence = g.seq;      // previous real frame id
+    cur = prev;
+    cur.image = g.hist[cur_slot]; cur.view = g.hist_view[cur_slot];
+    cur.sequence = g.seq + 1;   // current real frame id
+    for (size_t i = 0; i < extra_idx.size(); i++) {
+      zerofg::Image out{};
+      out.image = g.images[extra_idx[i]];
+      out.view = g.views[extra_idx[i]];
+      out.layout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+      out.format = g.format;
+      out.width = g.extent.width; out.height = g.extent.height;
+      out.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT |
+                  VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+      float phase = float(i + 1) / float(mult);
+      auto st = g.fg->Interpolate(cmd, uint32_t(i), prev, cur, phase, out);
+      if (st != zerofg::Status::kSuccess) {
+        ZLOG("ZeroFG Interpolate failed (%d); disabling for session", int(st));
+        gen_ok = false;
+        g.disabled = true;
+        break;
+      }
+    }
+  }
+  if (!gen_ok && !extra_idx.empty()) {
+    // Return acquired images with a copy of the real frame (no garbage).
+    for (uint32_t idx : extra_idx) {
+      barrier(cmd, g.images[idx], VK_IMAGE_LAYOUT_UNDEFINED,
+              VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
+              VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+      dev_fn<PFN_vkCmdCopyImage>("vkCmdCopyImage")(
+          cmd, g.hist[cur_slot], VK_IMAGE_LAYOUT_GENERAL,
+          g.images[idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+      barrier(cmd, g.images[idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+              VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_ACCESS_TRANSFER_WRITE_BIT,
+              VK_ACCESS_MEMORY_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+              VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
+    }
+  }
+  dev_fn<PFN_vkEndCommandBuffer>("vkEndCommandBuffer")(cmd);
+
+  // Submit: wait DXVK's present semaphores + our acquire semaphores; signal
+  // one binary semaphore per present that follows (generated + real).
+  std::vector<VkSemaphore> waits(pi->pWaitSemaphores,
+                                 pi->pWaitSemaphores + pi->waitSemaphoreCount);
+  waits.insert(waits.end(), extra_acquire_sems.begin(), extra_acquire_sems.end());
+  std::vector<VkPipelineStageFlags> wait_stages(waits.size(),
+                                                VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+  std::vector<VkSemaphore> signals;
+  for (size_t i = 0; i < extra_idx.size() + 1; i++) signals.push_back(next_sem());
+  VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+  si.waitSemaphoreCount = uint32_t(waits.size());
+  si.pWaitSemaphores = waits.empty() ? nullptr : waits.data();
+  si.pWaitDstStageMask = wait_stages.empty() ? nullptr : wait_stages.data();
+  si.commandBufferCount = 1;
+  si.pCommandBuffers = &cmd;
+  si.signalSemaphoreCount = uint32_t(signals.size());
+  si.pSignalSemaphores = signals.data();
+  VkResult sr = dev_fn<PFN_vkQueueSubmit>("vkQueueSubmit")(queue, 1, &si, g.fences[ci]);
+  g.seq++;
+  g.hist_valid = true;
+  if (sr != VK_SUCCESS) {
+    ZLOG("ZeroFG submit failed (%d); disabling", int(sr));
+    g.disabled = true;
+    for (size_t i = 0; i < extra_idx.size(); i++)
+      present_one(queue, extra_idx[i], extra_acquire_sems[i]);
+    VkPresentInfoKHR rp = *pi;
+    rp.waitSemaphoreCount = 0; rp.pWaitSemaphores = nullptr;
+    return real_present(queue, &rp);
+  }
+
+  // Present generated frames first, paced, then the real frame.
+  double pace_ms = g.interval_ema_ms > 0
+      ? std::min(g.interval_ema_ms / mult, 8.0) : 0;
+  for (size_t i = 0; i < extra_idx.size(); i++) {
+    present_one(queue, extra_idx[i], signals[i]);
+    g.generated++;
+    if (pace_ms > 0.5)
+      std::this_thread::sleep_for(std::chrono::duration<double, std::milli>(pace_ms));
+  }
+  VkPresentInfoKHR rp = *pi;
+  rp.waitSemaphoreCount = 1;
+  rp.pWaitSemaphores = &signals.back();
+  VkResult r = real_present(queue, &rp);
+  if (g.generated && (g.generated % 300) < uint64_t(mult))
+    ZLOG("ZeroFG x%d generated %llu skipped %llu interval %.1fms", mult,
+         (unsigned long long)g.generated, (unsigned long long)g.skipped,
+         g.interval_ema_ms);
+  return r;
+}
+
+void VKAPI_CALL wrap_DestroyDevice(VkDevice dev, const VkAllocationCallbacks* alloc) {
+  {
+    std::lock_guard<std::mutex> lk(g.mu);
+    if (dev == g.device) {
+      g.fg.reset();
+      destroy_history();
+      g.device = VK_NULL_HANDLE;
+      g.swapchain = VK_NULL_HANDLE;
+      g.images.clear(); g.views.clear();
+      g.pool = VK_NULL_HANDLE; g.pool_family = UINT32_MAX;
+      std::memset(g.cmds, 0, sizeof g.cmds);
+      std::memset(g.fences, 0, sizeof g.fences);
+      std::memset(g.sems, 0, sizeof g.sems);
+      g.queue_family.clear();
+      g.hist_valid = false; g.fg_tried = false;
+    }
+  }
+  dev_fn<PFN_vkDestroyDevice>("vkDestroyDevice")(dev, alloc);
+}
+
+PFN_vkVoidFunction lookup(const char* name) {
+  if (!name) return nullptr;
+  if (!std::strcmp(name, "vkCreateInstance")) return PFN_vkVoidFunction(wrap_CreateInstance);
+  if (!std::strcmp(name, "vkCreateDevice")) return PFN_vkVoidFunction(wrap_CreateDevice);
+  if (!std::strcmp(name, "vkDestroyDevice")) return PFN_vkVoidFunction(wrap_DestroyDevice);
+  if (!std::strcmp(name, "vkGetDeviceQueue")) return PFN_vkVoidFunction(wrap_GetDeviceQueue);
+  if (!std::strcmp(name, "vkGetDeviceQueue2")) return PFN_vkVoidFunction(wrap_GetDeviceQueue2);
+  if (!std::strcmp(name, "vkCreateSwapchainKHR")) return PFN_vkVoidFunction(wrap_CreateSwapchainKHR);
+  if (!std::strcmp(name, "vkDestroySwapchainKHR")) return PFN_vkVoidFunction(wrap_DestroySwapchainKHR);
+  if (!std::strcmp(name, "vkGetSwapchainImagesKHR")) return PFN_vkVoidFunction(wrap_GetSwapchainImagesKHR);
+  if (!std::strcmp(name, "vkQueuePresentKHR")) return PFN_vkVoidFunction(wrap_QueuePresentKHR);
+  return nullptr;
+}
+
+PFN_vkVoidFunction VKAPI_CALL wrap_GetDeviceProcAddr(VkDevice dev, const char* name) {
+  if (auto f = lookup(name)) return f;
+  if (!std::strcmp(name, "vkGetDeviceProcAddr"))
+    return PFN_vkVoidFunction(wrap_GetDeviceProcAddr);
+  return g.real_gdpa ? g.real_gdpa(dev, name) : nullptr;
+}
+
+}  // namespace
+
+extern "C" PFN_vkVoidFunction sottr_zerofg_gipa(void* real_gipa, VkInstance inst,
+                                                const char* name) {
+  auto real = reinterpret_cast<PFN_vkGetInstanceProcAddr>(real_gipa);
+  if (!multiplier() || !name) return real(inst, name);  // off: pure pass-through
+  if (!g.real_gipa) g.real_gipa = real;
+  if (inst && !g.instance) g.instance = inst;
+  if (!std::strcmp(name, "vkGetDeviceProcAddr")) {
+    if (!g.real_gdpa)
+      g.real_gdpa = reinterpret_cast<PFN_vkGetDeviceProcAddr>(
+          real(inst, "vkGetDeviceProcAddr"));
+    return PFN_vkVoidFunction(wrap_GetDeviceProcAddr);
+  }
+  if (!std::strcmp(name, "vkGetInstanceProcAddr"))
+    return PFN_vkVoidFunction(+[](VkInstance i, const char* n) -> PFN_vkVoidFunction {
+      return sottr_zerofg_gipa(reinterpret_cast<void*>(g.real_gipa), i, n);
+    });
+  if (auto f = lookup(name)) return f;
+  return real(inst, name);
+}
+#else
+// Host build: no ZeroFG, pure pass-through (signature matches prepare.py hook).
+extern "C" void* sottr_zerofg_gipa(void* real_gipa, void* inst, const char* name) {
+  using Gipa = void* (*)(void*, const char*);
+  return reinterpret_cast<Gipa>(real_gipa)(inst, name);
+}
+#endif

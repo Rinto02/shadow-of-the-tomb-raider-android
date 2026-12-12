@@ -321,6 +321,11 @@ public class SottrActivity extends SDLActivity {
                     ? in.getBooleanExtra(g[0], true) : Launcher.gfxPref(prefs, g[1]);
             nativeSetenv(g[2], on ? "1" : "0");
         }
+        /* ZeroFG frame generation multiplier (0=off, 2/3/4); native presenter
+         * hook in gfx/dxvk/zerofg_presenter.cpp, default off. */
+        nativeSetenv("SOTTR_ZEROFG", String.valueOf(
+                (in != null && in.hasExtra("zerofg")) ? in.getIntExtra("zerofg", 0)
+                        : prefs.getInt(Launcher.PREF_ZEROFG, 0)));
         nativeSetenv("W64_PERF_TWEAKS",
                 (perfAsync || perfAffinity || perfLatency || perfCache || perfLight) ? "1" : "0");
         android.view.WindowManager.LayoutParams lp = getWindow().getAttributes();

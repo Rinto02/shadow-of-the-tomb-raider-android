@@ -24,6 +24,7 @@
     <string name="res_native">Native (Full Screen)</string>
     <string name="sec_gfx_compress">Graphics Compression (each on/off, less heat)</string>
     <string name="setting_gfx_scale">Resolution Scale: %1$d%%</string>
+    <string name="setting_zerofg">ZeroFG Frame Generation: %1$s</string>
     <string name="setting_gfx_tex">Texture Quality Low: %1$s</string>
     <string name="setting_gfx_shadow">Shadow Quality Low: %1$s</string>
     <string name="setting_gfx_contact">Contact Shadows Off: %1$s</string>

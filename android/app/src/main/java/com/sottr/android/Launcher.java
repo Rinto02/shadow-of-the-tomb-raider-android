@@ -80,6 +80,7 @@ public class Launcher extends Activity {
     static final String PREF_GFX_TESS_OFF = "gfx_tess_off";   // Tessellation off
     static final String PREF_GFX_SSR_OFF = "gfx_ssr_off";     // ScreenSpaceReflections off
     static final String PREF_GFX_LOD_LOW = "gfx_lod_low";     // LevelOfDetail Low
+    static final String PREF_ZEROFG = "zerofg";               // int 0=off | 2 | 3 | 4 (ZeroFG frame generation)
     static boolean gfxPref(SharedPreferences p, String key) { return p.getBoolean(key, true); }
 
     private TextView status, helpView, readyPill, locationView, topInfoChip, batteryChip;
@@ -93,7 +94,7 @@ public class Launcher extends Activity {
     private Button presetBtn, resBtn, fpsBtn, hudBtn, touchBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn, exportLogBtn;
     private Button perfAsyncBtn, perfAffinityBtn, perfLatencyBtn, perfCacheBtn, perfLightBtn;
     private Button gfxScaleBtn, gfxTexBtn, gfxShadowBtn, gfxContactBtn, gfxAoBtn, gfxAaBtn,
-            gfxAnisoBtn, gfxCasBtn, gfxVolBtn, gfxTessBtn, gfxSsrBtn, gfxLodBtn;
+            gfxAnisoBtn, gfxCasBtn, gfxVolBtn, gfxTessBtn, gfxSsrBtn, gfxLodBtn, zeroFgBtn;
     private Button gamepadBtn, padCustomizeBtn, padPopupBtn, resetPadBtn;
     private InputManager inputManager;
     private final InputManager.InputDeviceListener gamepadListener = new InputManager.InputDeviceListener() {
@@ -289,6 +290,11 @@ public class Launcher extends Activity {
 
         if (gfxScaleBtn != null) gfxScaleBtn.setText(getString(R.string.setting_gfx_scale,
                 p.getInt(PREF_GFX_SCALE, 100)));
+        if (zeroFgBtn != null) {
+            int z = p.getInt(PREF_ZEROFG, 0);
+            zeroFgBtn.setText(getString(R.string.setting_zerofg,
+                    z == 0 ? getString(R.string.hud_off) : "x" + z));
+        }
         if (gfxTexBtn != null) gfxTexBtn.setText(getString(R.string.setting_gfx_tex,
                 getString(gfxPref(p, PREF_GFX_TEX_LOW) ? R.string.hud_on : R.string.hud_off)));
         if (gfxShadowBtn != null) gfxShadowBtn.setText(getString(R.string.setting_gfx_shadow,
@@ -872,6 +878,13 @@ public class Launcher extends Activity {
         gfxTessBtn = gfxSwitchButton(PREF_GFX_TESS_OFF);
         gfxSsrBtn = gfxSwitchButton(PREF_GFX_SSR_OFF);
         gfxLodBtn = gfxSwitchButton(PREF_GFX_LOD_LOW);
+        zeroFgBtn = featureButton(0, v -> {
+            SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+            int cur = p.getInt(PREF_ZEROFG, 0);
+            int next = cur == 0 ? 2 : cur == 2 ? 3 : cur == 3 ? 4 : 0;
+            p.edit().putInt(PREF_ZEROFG, next).apply();
+            updateSettingButtons();
+        });
         hudBtn = featureButton(0, v -> {
             SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
             p.edit().putBoolean(PREF_HUD, !p.getBoolean(PREF_HUD, true)).apply();
@@ -981,6 +994,7 @@ public class Launcher extends Activity {
         addFeature(pageGfx, gfxTessBtn);
         addFeature(pageGfx, gfxSsrBtn);
         addFeature(pageGfx, gfxLodBtn);
+        addFeature(pageGfx, zeroFgBtn);
         pageGfx.addView(sectionLabel(R.string.sec_perf));
         addFeature(pageGfx, perfAsyncBtn);
         addFeature(pageGfx, perfAffinityBtn);
@@ -1232,6 +1246,7 @@ public class Launcher extends Activity {
         i.putExtra("gfx_tess_off", gfxPref(p, PREF_GFX_TESS_OFF));
         i.putExtra("gfx_ssr_off", gfxPref(p, PREF_GFX_SSR_OFF));
         i.putExtra("gfx_lod_low", gfxPref(p, PREF_GFX_LOD_LOW));
+        i.putExtra("zerofg", p.getInt(PREF_ZEROFG, 0));
         i.putExtra("touch_mode", p.getString(PREF_TOUCH, "auto"));
         i.putExtra("pad_popup", p.getBoolean(PREF_PAD_POPUP, true));
         i.putExtra("hud_on", p.getBoolean(PREF_HUD, true));

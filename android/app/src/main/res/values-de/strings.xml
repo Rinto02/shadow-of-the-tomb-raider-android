@@ -24,6 +24,7 @@
     <string name="res_native">Nativ (Volle Auflösung)</string>
     <string name="sec_gfx_compress">Grafik-Kompression (einzeln an/aus, weniger Hitze)</string>
     <string name="setting_gfx_scale">Auflösungsskala: %1$d%%</string>
+    <string name="setting_zerofg">ZeroFG Frame Generation: %1$s</string>
     <string name="setting_gfx_tex">Texturqualität Niedrig: %1$s</string>
     <string name="setting_gfx_shadow">Schattenqualität Niedrig: %1$s</string>
     <string name="setting_gfx_contact">Kontaktschatten Aus: %1$s</string>
