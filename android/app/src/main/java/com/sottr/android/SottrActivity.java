@@ -33,6 +33,12 @@ import java.io.InputStream;
  * Cranelift ARM64 JIT, WASAPI audio sink, libadrenotools Vulkan loader, and Direct3D 11 via DXVK Native.
  */
 public class SottrActivity extends SDLActivity {
+    /** Split perf switch: intent extra wins, else saved pref (inheriting legacy master). */
+    private static boolean perfExtra(android.content.Intent in, SharedPreferences prefs,
+                                     String extra, String prefKey) {
+        if (in != null && in.hasExtra(extra)) return in.getBooleanExtra(extra, true);
+        return Launcher.perfPref(prefs, prefKey);
+    }
     private PadView padView;
     private HudView hudView;
     private String touchMode = "auto";
@@ -281,9 +287,19 @@ public class SottrActivity extends SDLActivity {
         int fpsCap = (in != null && in.hasExtra("fps_cap")) ? in.getIntExtra("fps_cap", 60) : prefs.getInt(Launcher.PREF_FPS, 60);
         nativeSetenv("W64_GFX_PRESET", preset);
         nativeSetenv("W64_FPS_CAP", String.valueOf(fpsCap));
-        boolean perf = (in != null && in.hasExtra("perf_tweaks")) ? in.getBooleanExtra("perf_tweaks", true)
-                : prefs.getBoolean(Launcher.PREF_PERF, true);
-        nativeSetenv("W64_PERF_TWEAKS", perf ? "1" : "0");
+        /* Split perf switches: each feature its own env, unset inherits legacy master. */
+        boolean perfAsync = perfExtra(in, prefs, "perf_async", Launcher.PREF_PERF_ASYNC);
+        boolean perfAffinity = perfExtra(in, prefs, "perf_affinity", Launcher.PREF_PERF_AFFINITY);
+        boolean perfLatency = perfExtra(in, prefs, "perf_latency", Launcher.PREF_PERF_LATENCY);
+        boolean perfCache = perfExtra(in, prefs, "perf_cache", Launcher.PREF_PERF_CACHE);
+        boolean perfLight = perfExtra(in, prefs, "perf_light", Launcher.PREF_PERF_LIGHT);
+        nativeSetenv("W64_PERF_ASYNC", perfAsync ? "1" : "0");
+        nativeSetenv("W64_PERF_AFFINITY", perfAffinity ? "1" : "0");
+        nativeSetenv("W64_PERF_LATENCY", perfLatency ? "1" : "0");
+        nativeSetenv("W64_PERF_CACHE", perfCache ? "1" : "0");
+        nativeSetenv("W64_PERF_LIGHT", perfLight ? "1" : "0");
+        nativeSetenv("W64_PERF_TWEAKS",
+                (perfAsync || perfAffinity || perfLatency || perfCache || perfLight) ? "1" : "0");
         android.view.WindowManager.LayoutParams lp = getWindow().getAttributes();
         /* Most 120 Hz OLED panels reject 30 Hz and fall back to 120 Hz; request 60 Hz (exact 2x divider) for 30 FPS. */
         lp.preferredRefreshRate = (fpsCap <= 30) ? 60f : (float) fpsCap;

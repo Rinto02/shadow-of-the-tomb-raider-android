@@ -22,7 +22,12 @@
     <string name="res_900p">900p (Sharp · 1600 px)</string>
     <string name="res_1080p">1080p (Crisp · 1920 px)</string>
     <string name="res_native">Native (Full Screen)</string>
-    <string name="setting_perf">Performance Tweaks: %1$s</string>
+    <string name="sec_perf">Performance Tweaks (each on/off)</string>
+    <string name="setting_perf_async">Async Shader Compile: %1$s</string>
+    <string name="setting_perf_affinity">Big-Core CPU Affinity: %1$s</string>
+    <string name="setting_perf_latency">Low Frame Latency (30 FPS): %1$s</string>
+    <string name="setting_perf_cache">Shader / Pipeline Cache: %1$s</string>
+    <string name="setting_perf_light">Light Balanced Profile: %1$s</string>
     <string name="setting_fps">Frame Rate: %1$s</string>
     <string name="fps_30">30 FPS (Cooler / Battery)</string>
     <string name="fps_60">60 FPS (Smooth)</string>

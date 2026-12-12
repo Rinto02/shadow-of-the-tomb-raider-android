@@ -2,6 +2,10 @@
 
 All entries below are for **Shadow of the Tomb Raider** on Android. (This project was forked from an earlier MIT-licensed Android recompilation runtime; that project's changelog and benchmarks described a different game, did not apply here, and have been removed.)
 
+## Unreleased — Split performance switches (2026-12-12)
+
+- **Performance Tweaks split into 5 individual on/off switches** in Graphics & Controls (each its own env, so heat/stutter can be A/B tested singly): Async Shader Compile (`W64_PERF_ASYNC` → `DXVK_ASYNC`, compiler threads 2), Big-Core CPU Affinity (`W64_PERF_AFFINITY`), Low Frame Latency (`W64_PERF_LATENCY` → `dxgi.maxFrameLatency=1` at 30 FPS, else 2), Shader / Pipeline Cache (`W64_PERF_CACHE` → DXVK state cache + Mesa 512 MB + pipeline-cache save every 900 presents), Light Balanced Profile (`W64_PERF_LIGHT`, toggling reseeds the game config). All default on; unset switches inherit the previous master toggle. Off is explicit (`DXVK_ASYNC=0` etc.), not just unset.
+
 ## Unreleased — Performance tweaks batch (2026-12-12)
 
 - Merged `release/v1.0.1` (loggers off) into `main`.

@@ -106,12 +106,19 @@ static void env_from_property(void)
 }
 
 static int g_rc = -1;
+/* Split perf switch: W64_PERF_<name>=0 off, =1 on, unset inherits legacy W64_PERF_TWEAKS. */
+static int perf_on(const char *name)
+{
+    const char *e = getenv(name);
+    if (e && *e) return e[0] != '0';
+    e = getenv("W64_PERF_TWEAKS");
+    return !(e && e[0] == '0');
+}
 /* Pin game (and inherited guest) threads to big cores: read cpu_capacity, keep cores
- * >=60% of max (prime+gold on 8s Gen 4), fall back to top half. Perf tweaks only. */
+ * >=60% of max (prime+gold on 8s Gen 4), fall back to top half. W64_PERF_AFFINITY only. */
 static void pin_big_cores(void)
 {
-    const char *e = getenv("W64_PERF_TWEAKS");
-    if (e && e[0] == '0') return;
+    if (!perf_on("W64_PERF_AFFINITY")) return;
     long n = sysconf(_SC_NPROCESSORS_ONLN);
     if (n < 4 || n > 64) return;
     long cap[64] = {0}, mx = 0;
@@ -654,8 +661,7 @@ static void seed_sottr_config(const char *userdir, int sw, int sh, int fps_cap, 
     const char *fsr_env = getenv("HP_SOTTR_FSR");
     int fsr_ovr = (fsr_env && *fsr_env) ? atoi(fsr_env) : -1;
     char want_sig[128], have_sig[128] = "";
-    const char *perf_env = getenv("W64_PERF_TWEAKS");
-    int perf = !(perf_env && perf_env[0] == '0');
+    int perf = perf_on("W64_PERF_LIGHT"); /* light Balanced switch; sig change reseeds config */
     snprintf(want_sig, sizeof want_sig, "%s:%d:%dx%d:r%d:p%d:m%d:f%d:perf%d\n",
              preset ? preset : "balanced", fps_cap, sw, sh, low_ram, is_panvk, rmethod, fsr_ovr, perf);
     FILE *mf = fopen(mp, "rb");
@@ -692,7 +698,7 @@ static void seed_sottr_config(const char *userdir, int sw, int sh, int fps_cap, 
         refl = 0; ssss = 0; dof = 0; lens = 2; cshd = 0; part = 0;
         fsr = (low_ram && sw >= 1920) ? 1 : 0;
     } else if (low_ram || perf) {
-        /* Perf tweaks: mobile-thermal balanced even on 12 GB (device proof: flagship
+        /* Light Balanced: mobile-thermal balanced even on 12 GB (device proof: flagship
          * balanced at 720p pins GPU 100%, 16-26 FPS, 42C). Lighter tex/shadow/AO/FSR. */
         tex = 3; samp = 3; mesh = 1; aa = 2; shd = 1; ao = 1; flare = 1;
         vol = 0; refl = 1; ssss = 1; dof = 1; lens = 0; cshd = 1; part = 1;
@@ -770,12 +776,12 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     setenv("DXVK_STATE_CACHE_PATH", w64_userdir, 0);
     setenv("DXVK_LOG_PATH", w64_userdir, 0);
     setenv("DXVK_LOG_LEVEL", "none", 0); /* errors-only release: no DXVK log file churn */
-    { const char *pe = getenv("W64_PERF_TWEAKS");
-      if (!(pe && pe[0] == '0')) {
-          setenv("DXVK_ASYNC", "1", 0);          /* async pipeline compile: no hitch on new pipelines */
-          setenv("DXVK_STATE_CACHE", "1", 0);    /* persistent state cache across launches */
-          setenv("MESA_SHADER_CACHE_MAX_SIZE", "512M", 0);
-      } }
+    /* Explicit 1/0 per switch: DXVK async defaults ON on Android, so off must say 0.
+     * overwrite=0 keeps a debug-property override (env_from_property) winning. */
+    setenv("DXVK_ASYNC", perf_on("W64_PERF_ASYNC") ? "1" : "0", 0);
+    setenv("DXVK_STATE_CACHE", perf_on("W64_PERF_CACHE") ? "1" : "0", 0);
+    if (perf_on("W64_PERF_CACHE"))
+        setenv("MESA_SHADER_CACHE_MAX_SIZE", "512M", 0);
     {
         const char *mcache_env = getenv("SOTTR_MESA_CACHE_DIR");
         char mcache[1200];
@@ -840,11 +846,12 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
                 "d3d11.disableMsaa = True\n"
                 "d3d11.relaxedBarriers = True\n"
                 "d3d11.floatControls = False\n"
-                "dxvk.numCompilerThreads = %d\n"
                 "dxgi.maxFrameLatency = %d\n"
-                "dxvk.enableStateCache = True\n",
-                2, /* 2 compiler threads: enough with async, less heat than 3-4 */
-                fcap0 <= 30 ? 1 : 2); /* latency 1 at 30: tighter pacing, less queue stutter */
+                "dxvk.enableStateCache = %s\n",
+                (fcap0 <= 30 && perf_on("W64_PERF_LATENCY")) ? 1 : 2, /* latency switch: 1 at 30 = tighter pacing */
+                perf_on("W64_PERF_CACHE") ? "True" : "False");
+            if (perf_on("W64_PERF_ASYNC"))
+                fprintf(cf, "dxvk.numCompilerThreads = 2\n"); /* async on: 2 threads, less heat than 3-4 */
             if (is_panvk) {
                 fprintf(cf,
                     "dxvk.maxChunkSize = 32\n"

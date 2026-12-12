@@ -736,9 +736,11 @@ extern "C" int32_t hp_native_present(int kind, void* self, uint64_t fn, uint32_t
     hp_wsi_present_end();
     if (!(flags & DXGI_PRESENT_TEST)) pace_frame_if_capped();
     { /* Persist Vulkan pipeline cache periodically so a kill/crash doesn't lose
-       * compiled pipelines (next launch recompiles = stutter). Perf tweaks only. */
+       * compiled pipelines (next launch recompiles = stutter). W64_PERF_CACHE only
+       * (unset inherits legacy W64_PERF_TWEAKS). */
       static unsigned long save_n = 0;
-      const char* pe = getenv("W64_PERF_TWEAKS");
+      const char* pe = getenv("W64_PERF_CACHE");
+      if (!pe || !*pe) pe = getenv("W64_PERF_TWEAKS");
       if (!(flags & DXGI_PRESENT_TEST) && !(pe && pe[0] == '0') && ++save_n >= 900) {
           save_n = 0;
           if (hp_dxvk_save_pipeline_cache) hp_dxvk_save_pipeline_cache();
