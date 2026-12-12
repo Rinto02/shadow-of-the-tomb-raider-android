@@ -2,6 +2,14 @@
 
 All entries below are for **Shadow of the Tomb Raider** on Android. (This project was forked from an earlier MIT-licensed Android recompilation runtime; that project's changelog and benchmarks described a different game, did not apply here, and have been removed.)
 
+## Unreleased — Performance tweaks batch (2026-12-12)
+
+- Merged `release/v1.0.1` (loggers off) into `main`.
+- **Performance Tweaks toggle** in Graphics & Controls (default on): DXVK async pipeline compilation + persistent state cache explicitly on, Mesa shader cache 512 MB, Vulkan pipeline cache saved every 900 presents (survives kills), DXVK compiler threads capped at 2 (heat), `dxgi.maxFrameLatency=1` at 30 FPS for tighter pacing.
+- **CPU affinity:** game/guest threads pinned to big cores (cpu_capacity >= 60% of max; prime+gold on Snapdragon 8s Gen 4).
+- **Lighter Balanced profile** under perf tweaks even on 12 GB (device proof: flagship Balanced at 720p pins GPU 100%, 16-26 FPS, 42 C): lower texture/sampler/mesh/shadow/AO, FSR upscaling.
+- **Defaults:** 30 FPS stable pacing + 540p (was 60/720p); both still changeable in launcher. Existing saved settings are kept.
+
 ## v1.0.1 (2026-12-12)
 
 - **All loggers disabled (errors only)** for FPS/heat: runtime `w64_log` drops verbose lines before formatting (opt back in with `W64_LOG=1`), watchdog thread dumps and input logging no longer default on, DXVK log level `none` (errors still surface), JIT info prints and Java/SDL verbose logs removed. Crash/fatal lines and backtraces are always kept.

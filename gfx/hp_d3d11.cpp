@@ -640,6 +640,7 @@ extern "C" int32_t hp_dxgi_create_factory(uint32_t flags, const void* riid, void
 // (paused), and keeps the frame latency waitable object counting when DXVK skips a present
 // (DXGI_STATUS_OCCLUDED, no swap chain): on Windows it is signalled for every Present, and Unity
 // waits on it before each frame.
+extern "C" void hp_dxvk_save_pipeline_cache(void) __attribute__((weak));
 extern "C" unsigned long hp_present_count(void) { return __atomic_load_n(&g_frame, __ATOMIC_RELAXED); }
 static std::atomic<uint32_t> g_st_gp_n{0}, g_st_cp_n{0}, g_st_sp_n{0};
 static std::atomic<uint64_t> g_st_gp_us{0}, g_st_cp_us{0}, g_st_sp_us{0};
@@ -734,6 +735,14 @@ extern "C" int32_t hp_native_present(int kind, void* self, uint64_t fn, uint32_t
         hr = reinterpret_cast<HRESULT (*)(void*, UINT, UINT)>(fn)(self, sync, flags);
     hp_wsi_present_end();
     if (!(flags & DXGI_PRESENT_TEST)) pace_frame_if_capped();
+    { /* Persist Vulkan pipeline cache periodically so a kill/crash doesn't lose
+       * compiled pipelines (next launch recompiles = stutter). Perf tweaks only. */
+      static unsigned long save_n = 0;
+      const char* pe = getenv("W64_PERF_TWEAKS");
+      if (!(flags & DXGI_PRESENT_TEST) && !(pe && pe[0] == '0') && ++save_n >= 900) {
+          save_n = 0;
+          if (hp_dxvk_save_pipeline_cache) hp_dxvk_save_pipeline_cache();
+      } }
     uint64_t pt1 = st ? mono_us() : 0;
     static unsigned long n, bad;
     n++;

@@ -22,6 +22,7 @@
     <string name="res_900p">900p (Scharf · 1600 px)</string>
     <string name="res_1080p">1080p (Full HD · 1920 px)</string>
     <string name="res_native">Nativ (Volle Auflösung)</string>
+    <string name="setting_perf">Leistungs-Tweaks: %1$s</string>
     <string name="setting_fps">Bildrate: %1$s</string>
     <string name="fps_30">30 FPS (Kühler / Akku)</string>
     <string name="fps_60">60 FPS (Flüssig)</string>

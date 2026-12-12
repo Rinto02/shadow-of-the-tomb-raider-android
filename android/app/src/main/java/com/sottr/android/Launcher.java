@@ -53,6 +53,7 @@ public class Launcher extends Activity {
     static final String PREF_FPS = "fps_cap";      // 30 | 60
     static final String PREF_TOUCH = "touch_mode"; // auto | on | off
     static final String PREF_HUD = "hud_on";       // boolean, default on
+    static final String PREF_PERF = "perf_tweaks"; // boolean, default on (async/cache/affinity/light balanced)
     static final String PREF_PAD_POPUP = "pad_popup"; // gamepad connected popup, default on
 
     private TextView status, helpView, readyPill, locationView, topInfoChip, batteryChip;
@@ -63,7 +64,7 @@ public class Launcher extends Activity {
     private int selectedCat = 0;
     private ProgressBar bar;
     private Button play, importBtn, packBtn, cancelBtn;
-    private Button presetBtn, resBtn, fpsBtn, hudBtn, touchBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn, exportLogBtn;
+    private Button presetBtn, resBtn, fpsBtn, perfBtn, hudBtn, touchBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn, exportLogBtn;
     private Button gamepadBtn, padCustomizeBtn, padPopupBtn, resetPadBtn;
     private InputManager inputManager;
     private final InputManager.InputDeviceListener gamepadListener = new InputManager.InputDeviceListener() {
@@ -198,9 +199,9 @@ public class Launcher extends Activity {
     }
 
     private String defaultPreset() { return "balanced"; }
-    private int defaultFps() { return isLowRamDevice() ? 30 : 60; }
+    private int defaultFps() { return 30; } // stable pacing default: GPU-bound, 60 fluctuates + heats
     private String defaultRes() {
-        if (!isLowRamDevice()) return "720";
+        if (!isLowRamDevice()) return "540";
         android.util.DisplayMetrics dm = new android.util.DisplayMetrics();
         getWindowManager().getDefaultDisplay().getRealMetrics(dm);
         int maxDim = Math.max(dm.widthPixels, dm.heightPixels);
@@ -228,6 +229,8 @@ public class Launcher extends Activity {
 
         int fps = p.getInt(PREF_FPS, defaultFps());
         fpsBtn.setText(getString(R.string.setting_fps, getString(fps == 30 ? R.string.fps_30 : R.string.fps_60)));
+        if (perfBtn != null) perfBtn.setText(getString(R.string.setting_perf,
+                getString(p.getBoolean(PREF_PERF, true) ? R.string.hud_on : R.string.hud_off)));
 
         if (hudBtn != null) hudBtn.setText(getString(R.string.setting_hud,
                 getString(p.getBoolean(PREF_HUD, true) ? R.string.hud_on : R.string.hud_off)));
@@ -766,6 +769,11 @@ public class Launcher extends Activity {
             p.edit().putInt(PREF_FPS, next).apply();
             updateSettingButtons();
         });
+        perfBtn = featureButton(0, v -> {
+            SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+            p.edit().putBoolean(PREF_PERF, !p.getBoolean(PREF_PERF, true)).apply();
+            updateSettingButtons();
+        });
         hudBtn = featureButton(0, v -> {
             SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
             p.edit().putBoolean(PREF_HUD, !p.getBoolean(PREF_HUD, true)).apply();
@@ -862,6 +870,7 @@ public class Launcher extends Activity {
         addFeature(pageGfx, presetBtn);
         addFeature(pageGfx, resBtn);
         addFeature(pageGfx, fpsBtn);
+        addFeature(pageGfx, perfBtn);
         addFeature(pageGfx, hudBtn);
         pageGfx.addView(sectionLabel(R.string.sec_engine));
         addFeature(pageGfx, drvBtn);
@@ -1090,6 +1099,7 @@ public class Launcher extends Activity {
         i.putExtra("res_mode", p.getString(PREF_RES, defaultRes()));
         i.putExtra("gfx_preset", p.getString(PREF_PRESET, defaultPreset()));
         i.putExtra("fps_cap", p.getInt(PREF_FPS, defaultFps()));
+        i.putExtra("perf_tweaks", p.getBoolean(PREF_PERF, true));
         i.putExtra("touch_mode", p.getString(PREF_TOUCH, "auto"));
         i.putExtra("pad_popup", p.getBoolean(PREF_PAD_POPUP, true));
         i.putExtra("hud_on", p.getBoolean(PREF_HUD, true));

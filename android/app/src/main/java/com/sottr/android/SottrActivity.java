@@ -281,6 +281,9 @@ public class SottrActivity extends SDLActivity {
         int fpsCap = (in != null && in.hasExtra("fps_cap")) ? in.getIntExtra("fps_cap", 60) : prefs.getInt(Launcher.PREF_FPS, 60);
         nativeSetenv("W64_GFX_PRESET", preset);
         nativeSetenv("W64_FPS_CAP", String.valueOf(fpsCap));
+        boolean perf = (in != null && in.hasExtra("perf_tweaks")) ? in.getBooleanExtra("perf_tweaks", true)
+                : prefs.getBoolean(Launcher.PREF_PERF, true);
+        nativeSetenv("W64_PERF_TWEAKS", perf ? "1" : "0");
         android.view.WindowManager.LayoutParams lp = getWindow().getAttributes();
         /* Most 120 Hz OLED panels reject 30 Hz and fall back to 120 Hz; request 60 Hz (exact 2x divider) for 30 FPS. */
         lp.preferredRefreshRate = (fpsCap <= 30) ? 60f : (float) fpsCap;

@@ -20,6 +20,8 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <time.h>
+#include <sched.h>
+#include <stdio.h>
 
 void *hp_wsi_set_window(ANativeWindow *window);
 int hp_wsi_has_window(void);
@@ -104,9 +106,31 @@ static void env_from_property(void)
 }
 
 static int g_rc = -1;
+/* Pin game (and inherited guest) threads to big cores: read cpu_capacity, keep cores
+ * >=60% of max (prime+gold on 8s Gen 4), fall back to top half. Perf tweaks only. */
+static void pin_big_cores(void)
+{
+    const char *e = getenv("W64_PERF_TWEAKS");
+    if (e && e[0] == '0') return;
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    if (n < 4 || n > 64) return;
+    long cap[64] = {0}, mx = 0;
+    for (long i = 0; i < n; i++) {
+        char path[128]; snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%ld/cpu_capacity", i);
+        FILE *f = fopen(path, "r");
+        if (f) { if (fscanf(f, "%ld", &cap[i]) != 1) cap[i] = 0; fclose(f); }
+        if (cap[i] > mx) mx = cap[i];
+    }
+    cpu_set_t set; CPU_ZERO(&set); int kept = 0;
+    for (long i = 0; i < n; i++)
+        if (mx ? cap[i] * 100 >= mx * 60 : i >= n / 2) { CPU_SET((int)i, &set); kept++; }
+    if (kept >= 2 && sched_setaffinity(0, sizeof set, &set) == 0)
+        w64_log("[perf] CPU affinity: %d/%ld big cores", kept, n);
+}
 static void *game_thread(void *arg)
 {
     (void)arg;
+    pin_big_cores();
     if (w64_load(w64_gamedir)) { w64_log("[android] cannot load the game from %s", w64_gamedir); g_rc = 2; return NULL; }
     g_rc = w64_run_entry();
     w64_log("[android] game returned %d", g_rc);
@@ -613,7 +637,7 @@ static void seed_sottr_config(const char *userdir, int sw, int sh, int fps_cap, 
     snprintf(dir, sizeof dir, "%s/game_overlay", userdir);
     mkdirs(dir);
     snprintf(p, sizeof p, "%s/sottr_config.ini", dir);
-    snprintf(mp, sizeof mp, "%s/.cfg_sottr_v8", userdir);
+    snprintf(mp, sizeof mp, "%s/.cfg_sottr_v9", userdir);
     long pages = sysconf(_SC_PHYS_PAGES), ps = sysconf(_SC_PAGESIZE);
     uint64_t ram = (pages > 0 && ps > 0) ? (uint64_t)pages * (uint64_t)ps : (8ull << 30);
     const char *panvk_env = getenv("SOTTR_PANVK");
@@ -630,8 +654,10 @@ static void seed_sottr_config(const char *userdir, int sw, int sh, int fps_cap, 
     const char *fsr_env = getenv("HP_SOTTR_FSR");
     int fsr_ovr = (fsr_env && *fsr_env) ? atoi(fsr_env) : -1;
     char want_sig[128], have_sig[128] = "";
-    snprintf(want_sig, sizeof want_sig, "%s:%d:%dx%d:r%d:p%d:m%d:f%d\n",
-             preset ? preset : "balanced", fps_cap, sw, sh, low_ram, is_panvk, rmethod, fsr_ovr);
+    const char *perf_env = getenv("W64_PERF_TWEAKS");
+    int perf = !(perf_env && perf_env[0] == '0');
+    snprintf(want_sig, sizeof want_sig, "%s:%d:%dx%d:r%d:p%d:m%d:f%d:perf%d\n",
+             preset ? preset : "balanced", fps_cap, sw, sh, low_ram, is_panvk, rmethod, fsr_ovr, perf);
     FILE *mf = fopen(mp, "rb");
     if (mf) {
         size_t n = fread(have_sig, 1, sizeof have_sig - 1, mf);
@@ -665,8 +691,10 @@ static void seed_sottr_config(const char *userdir, int sw, int sh, int fps_cap, 
         shd = low_ram ? 2 : 4; ao = 2; flare = 0; vol = low_ram ? 1 : 2;
         refl = 0; ssss = 0; dof = 0; lens = 2; cshd = 0; part = 0;
         fsr = (low_ram && sw >= 1920) ? 1 : 0;
-    } else if (low_ram) {
-        tex = 3; samp = 4; mesh = 1; aa = 2; shd = 1; ao = 1; flare = 1;
+    } else if (low_ram || perf) {
+        /* Perf tweaks: mobile-thermal balanced even on 12 GB (device proof: flagship
+         * balanced at 720p pins GPU 100%, 16-26 FPS, 42C). Lighter tex/shadow/AO/FSR. */
+        tex = 3; samp = 3; mesh = 1; aa = 2; shd = 1; ao = 1; flare = 1;
         vol = 0; refl = 1; ssss = 1; dof = 1; lens = 0; cshd = 1; part = 1;
         fsr = (sw >= 1920) ? 3 : (sw >= 1500) ? 2 : 1;
     }
@@ -742,6 +770,12 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     setenv("DXVK_STATE_CACHE_PATH", w64_userdir, 0);
     setenv("DXVK_LOG_PATH", w64_userdir, 0);
     setenv("DXVK_LOG_LEVEL", "none", 0); /* errors-only release: no DXVK log file churn */
+    { const char *pe = getenv("W64_PERF_TWEAKS");
+      if (!(pe && pe[0] == '0')) {
+          setenv("DXVK_ASYNC", "1", 0);          /* async pipeline compile: no hitch on new pipelines */
+          setenv("DXVK_STATE_CACHE", "1", 0);    /* persistent state cache across launches */
+          setenv("MESA_SHADER_CACHE_MAX_SIZE", "512M", 0);
+      } }
     {
         const char *mcache_env = getenv("SOTTR_MESA_CACHE_DIR");
         char mcache[1200];
@@ -807,9 +841,10 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
                 "d3d11.relaxedBarriers = True\n"
                 "d3d11.floatControls = False\n"
                 "dxvk.numCompilerThreads = %d\n"
-                "dxgi.maxFrameLatency = %d\n",
-                (is_panvk || fcap0 <= 30) ? 2 : 3,
-                (is_panvk || fcap0 <= 30) ? 2 : 3);
+                "dxgi.maxFrameLatency = %d\n"
+                "dxvk.enableStateCache = True\n",
+                2, /* 2 compiler threads: enough with async, less heat than 3-4 */
+                fcap0 <= 30 ? 1 : 2); /* latency 1 at 30: tighter pacing, less queue stutter */
             if (is_panvk) {
                 fprintf(cf,
                     "dxvk.maxChunkSize = 32\n"
