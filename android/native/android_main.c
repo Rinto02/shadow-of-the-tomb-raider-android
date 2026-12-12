@@ -885,6 +885,7 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     char scr[32];
     snprintf(scr, sizeof scr, "%dx%d", g_sw, g_sh);
     setenv("W64_SCREEN", scr, 1);
+    { extern void sottr_apply_gfx_switches(void); sottr_apply_gfx_switches(); }
     seed_sottr_config(w64_userdir, g_sw, g_sh, fps_cap, preset);
     { extern void w64_seed_profile(void); w64_seed_profile(); }
 

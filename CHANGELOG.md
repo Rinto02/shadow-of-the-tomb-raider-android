@@ -2,6 +2,10 @@
 
 All entries below are for **Shadow of the Tomb Raider** on Android. (This project was forked from an earlier MIT-licensed Android recompilation runtime; that project's changelog and benchmarks described a different game, did not apply here, and have been removed.)
 
+## Unreleased — Graphics compression switches (2026-12-12)
+
+- **12 individual graphics-compression switches** in Graphics & Controls, each forcing one real game registry value (`HKCU\Software\Eidos Montreal\Shadow of the Tomb Raider\Graphics`, names verified against a PC registry dump) at launch — ON = cheap value, OFF = normal value: Resolution Scale 100/75/50% (`ResolutionModifier` 1000/750/500, default 100%), Texture Quality Low, Shadow Quality Low, Contact Shadows Off, Ambient Occlusion Off, Anti-Aliasing SMAA (no MSAA; DXVK `disableMsaa` already on), Anisotropic Trilinear, FidelityFX CAS Sharpening, Volumetric Lighting Off, Tessellation Off, Screen Reflections Off, Level of Detail Low. All default on except scale. No frame-generation/FSR-upscaling switch: not supported in this DX11 build (DLSS/XeSS are DX12-only); CAS is the supported sharpening companion to resolution scale. Not device-verified yet.
+
 ## Unreleased — Split performance switches (2026-12-12)
 
 - **Performance Tweaks split into 5 individual on/off switches** in Graphics & Controls (each its own env, so heat/stutter can be A/B tested singly): Async Shader Compile (`W64_PERF_ASYNC` → `DXVK_ASYNC`, compiler threads 2), Big-Core CPU Affinity (`W64_PERF_AFFINITY`), Low Frame Latency (`W64_PERF_LATENCY` → `dxgi.maxFrameLatency=1` at 30 FPS, else 2), Shader / Pipeline Cache (`W64_PERF_CACHE` → DXVK state cache + Mesa 512 MB + pipeline-cache save every 900 presents), Light Balanced Profile (`W64_PERF_LIGHT`, toggling reseeds the game config). All default on; unset switches inherit the previous master toggle. Off is explicit (`DXVK_ASYNC=0` etc.), not just unset.

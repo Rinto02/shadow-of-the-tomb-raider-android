@@ -298,6 +298,29 @@ public class SottrActivity extends SDLActivity {
         nativeSetenv("W64_PERF_LATENCY", perfLatency ? "1" : "0");
         nativeSetenv("W64_PERF_CACHE", perfCache ? "1" : "0");
         nativeSetenv("W64_PERF_LIGHT", perfLight ? "1" : "0");
+        /* Graphics compression switches: each its own env, native forces the
+         * matching game registry value at launch (see sottr_apply_gfx_switches). */
+        nativeSetenv("W64_GFX_SCALE", String.valueOf(
+                (in != null && in.hasExtra("gfx_scale")) ? in.getIntExtra("gfx_scale", 100)
+                        : prefs.getInt(Launcher.PREF_GFX_SCALE, 100)));
+        String[][] gfxSwitches = {
+            {"gfx_tex_low", Launcher.PREF_GFX_TEX_LOW, "W64_GFX_TEX_LOW"},
+            {"gfx_shadow_low", Launcher.PREF_GFX_SHADOW_LOW, "W64_GFX_SHADOW_LOW"},
+            {"gfx_contact_off", Launcher.PREF_GFX_CONTACT_OFF, "W64_GFX_CONTACT_OFF"},
+            {"gfx_ao_off", Launcher.PREF_GFX_AO_OFF, "W64_GFX_AO_OFF"},
+            {"gfx_aa_smaa", Launcher.PREF_GFX_AA_SMAA, "W64_GFX_AA_SMAA"},
+            {"gfx_aniso_tri", Launcher.PREF_GFX_ANISO_TRI, "W64_GFX_ANISO_TRI"},
+            {"gfx_cas", Launcher.PREF_GFX_CAS, "W64_GFX_CAS"},
+            {"gfx_vol_off", Launcher.PREF_GFX_VOL_OFF, "W64_GFX_VOL_OFF"},
+            {"gfx_tess_off", Launcher.PREF_GFX_TESS_OFF, "W64_GFX_TESS_OFF"},
+            {"gfx_ssr_off", Launcher.PREF_GFX_SSR_OFF, "W64_GFX_SSR_OFF"},
+            {"gfx_lod_low", Launcher.PREF_GFX_LOD_LOW, "W64_GFX_LOD_LOW"},
+        };
+        for (String[] g : gfxSwitches) {
+            boolean on = (in != null && in.hasExtra(g[0]))
+                    ? in.getBooleanExtra(g[0], true) : Launcher.gfxPref(prefs, g[1]);
+            nativeSetenv(g[2], on ? "1" : "0");
+        }
         nativeSetenv("W64_PERF_TWEAKS",
                 (perfAsync || perfAffinity || perfLatency || perfCache || perfLight) ? "1" : "0");
         android.view.WindowManager.LayoutParams lp = getWindow().getAttributes();

@@ -65,6 +65,22 @@ public class Launcher extends Activity {
         return p.getBoolean(key, p.getBoolean(PREF_PERF, true));
     }
     static final String PREF_PAD_POPUP = "pad_popup"; // gamepad connected popup, default on
+    /* Graphics compression switches: each forces one real game registry value
+     * (HKCU\Software\Eidos Montreal\Shadow of the Tomb Raider\Graphics) at launch.
+     * Default on (less GPU work/heat); turn off singly to restore the normal value. */
+    static final String PREF_GFX_SCALE = "gfx_scale";         // int 100 | 75 | 50 (ResolutionModifier)
+    static final String PREF_GFX_TEX_LOW = "gfx_tex_low";     // TextureQuality Low
+    static final String PREF_GFX_SHADOW_LOW = "gfx_shadow_low"; // ShadowQuality Low
+    static final String PREF_GFX_CONTACT_OFF = "gfx_contact_off"; // ScreenSpaceContactShadows off
+    static final String PREF_GFX_AO_OFF = "gfx_ao_off";       // AmbientOcclusionQuality off
+    static final String PREF_GFX_AA_SMAA = "gfx_aa_smaa";     // AA SMAA (no MSAA/TAA cost)
+    static final String PREF_GFX_ANISO_TRI = "gfx_aniso_tri"; // TextureFiltering trilinear
+    static final String PREF_GFX_CAS = "gfx_cas";             // FidelityFX CAS sharpening
+    static final String PREF_GFX_VOL_OFF = "gfx_vol_off";     // VolumetricLighting off
+    static final String PREF_GFX_TESS_OFF = "gfx_tess_off";   // Tessellation off
+    static final String PREF_GFX_SSR_OFF = "gfx_ssr_off";     // ScreenSpaceReflections off
+    static final String PREF_GFX_LOD_LOW = "gfx_lod_low";     // LevelOfDetail Low
+    static boolean gfxPref(SharedPreferences p, String key) { return p.getBoolean(key, true); }
 
     private TextView status, helpView, readyPill, locationView, topInfoChip, batteryChip;
     private LinearLayout contentPanel;
@@ -76,6 +92,8 @@ public class Launcher extends Activity {
     private Button play, importBtn, packBtn, cancelBtn;
     private Button presetBtn, resBtn, fpsBtn, hudBtn, touchBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn, exportLogBtn;
     private Button perfAsyncBtn, perfAffinityBtn, perfLatencyBtn, perfCacheBtn, perfLightBtn;
+    private Button gfxScaleBtn, gfxTexBtn, gfxShadowBtn, gfxContactBtn, gfxAoBtn, gfxAaBtn,
+            gfxAnisoBtn, gfxCasBtn, gfxVolBtn, gfxTessBtn, gfxSsrBtn, gfxLodBtn;
     private Button gamepadBtn, padCustomizeBtn, padPopupBtn, resetPadBtn;
     private InputManager inputManager;
     private final InputManager.InputDeviceListener gamepadListener = new InputManager.InputDeviceListener() {
@@ -230,6 +248,15 @@ public class Launcher extends Activity {
         });
     }
 
+    /** One on/off switch per graphics-compression feature. */
+    private Button gfxSwitchButton(String prefKey) {
+        return featureButton(0, v -> {
+            SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+            p.edit().putBoolean(prefKey, !gfxPref(p, prefKey)).apply();
+            updateSettingButtons();
+        });
+    }
+
     private void updateSettingButtons() {
         SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
 
@@ -259,6 +286,31 @@ public class Launcher extends Activity {
                 getString(perfPref(p, PREF_PERF_CACHE) ? R.string.hud_on : R.string.hud_off)));
         if (perfLightBtn != null) perfLightBtn.setText(getString(R.string.setting_perf_light,
                 getString(perfPref(p, PREF_PERF_LIGHT) ? R.string.hud_on : R.string.hud_off)));
+
+        if (gfxScaleBtn != null) gfxScaleBtn.setText(getString(R.string.setting_gfx_scale,
+                p.getInt(PREF_GFX_SCALE, 100)));
+        if (gfxTexBtn != null) gfxTexBtn.setText(getString(R.string.setting_gfx_tex,
+                getString(gfxPref(p, PREF_GFX_TEX_LOW) ? R.string.hud_on : R.string.hud_off)));
+        if (gfxShadowBtn != null) gfxShadowBtn.setText(getString(R.string.setting_gfx_shadow,
+                getString(gfxPref(p, PREF_GFX_SHADOW_LOW) ? R.string.hud_on : R.string.hud_off)));
+        if (gfxContactBtn != null) gfxContactBtn.setText(getString(R.string.setting_gfx_contact,
+                getString(gfxPref(p, PREF_GFX_CONTACT_OFF) ? R.string.hud_on : R.string.hud_off)));
+        if (gfxAoBtn != null) gfxAoBtn.setText(getString(R.string.setting_gfx_ao,
+                getString(gfxPref(p, PREF_GFX_AO_OFF) ? R.string.hud_on : R.string.hud_off)));
+        if (gfxAaBtn != null) gfxAaBtn.setText(getString(R.string.setting_gfx_aa,
+                getString(gfxPref(p, PREF_GFX_AA_SMAA) ? R.string.hud_on : R.string.hud_off)));
+        if (gfxAnisoBtn != null) gfxAnisoBtn.setText(getString(R.string.setting_gfx_aniso,
+                getString(gfxPref(p, PREF_GFX_ANISO_TRI) ? R.string.hud_on : R.string.hud_off)));
+        if (gfxCasBtn != null) gfxCasBtn.setText(getString(R.string.setting_gfx_cas,
+                getString(gfxPref(p, PREF_GFX_CAS) ? R.string.hud_on : R.string.hud_off)));
+        if (gfxVolBtn != null) gfxVolBtn.setText(getString(R.string.setting_gfx_vol,
+                getString(gfxPref(p, PREF_GFX_VOL_OFF) ? R.string.hud_on : R.string.hud_off)));
+        if (gfxTessBtn != null) gfxTessBtn.setText(getString(R.string.setting_gfx_tess,
+                getString(gfxPref(p, PREF_GFX_TESS_OFF) ? R.string.hud_on : R.string.hud_off)));
+        if (gfxSsrBtn != null) gfxSsrBtn.setText(getString(R.string.setting_gfx_ssr,
+                getString(gfxPref(p, PREF_GFX_SSR_OFF) ? R.string.hud_on : R.string.hud_off)));
+        if (gfxLodBtn != null) gfxLodBtn.setText(getString(R.string.setting_gfx_lod,
+                getString(gfxPref(p, PREF_GFX_LOD_LOW) ? R.string.hud_on : R.string.hud_off)));
 
         if (hudBtn != null) hudBtn.setText(getString(R.string.setting_hud,
                 getString(p.getBoolean(PREF_HUD, true) ? R.string.hud_on : R.string.hud_off)));
@@ -802,6 +854,24 @@ public class Launcher extends Activity {
         perfLatencyBtn = perfSwitchButton(PREF_PERF_LATENCY);
         perfCacheBtn = perfSwitchButton(PREF_PERF_CACHE);
         perfLightBtn = perfSwitchButton(PREF_PERF_LIGHT);
+        gfxScaleBtn = featureButton(0, v -> {
+            SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+            int cur = p.getInt(PREF_GFX_SCALE, 100);
+            int next = cur == 100 ? 75 : cur == 75 ? 50 : 100;
+            p.edit().putInt(PREF_GFX_SCALE, next).apply();
+            updateSettingButtons();
+        });
+        gfxTexBtn = gfxSwitchButton(PREF_GFX_TEX_LOW);
+        gfxShadowBtn = gfxSwitchButton(PREF_GFX_SHADOW_LOW);
+        gfxContactBtn = gfxSwitchButton(PREF_GFX_CONTACT_OFF);
+        gfxAoBtn = gfxSwitchButton(PREF_GFX_AO_OFF);
+        gfxAaBtn = gfxSwitchButton(PREF_GFX_AA_SMAA);
+        gfxAnisoBtn = gfxSwitchButton(PREF_GFX_ANISO_TRI);
+        gfxCasBtn = gfxSwitchButton(PREF_GFX_CAS);
+        gfxVolBtn = gfxSwitchButton(PREF_GFX_VOL_OFF);
+        gfxTessBtn = gfxSwitchButton(PREF_GFX_TESS_OFF);
+        gfxSsrBtn = gfxSwitchButton(PREF_GFX_SSR_OFF);
+        gfxLodBtn = gfxSwitchButton(PREF_GFX_LOD_LOW);
         hudBtn = featureButton(0, v -> {
             SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
             p.edit().putBoolean(PREF_HUD, !p.getBoolean(PREF_HUD, true)).apply();
@@ -898,6 +968,19 @@ public class Launcher extends Activity {
         addFeature(pageGfx, presetBtn);
         addFeature(pageGfx, resBtn);
         addFeature(pageGfx, fpsBtn);
+        pageGfx.addView(sectionLabel(R.string.sec_gfx_compress));
+        addFeature(pageGfx, gfxScaleBtn);
+        addFeature(pageGfx, gfxTexBtn);
+        addFeature(pageGfx, gfxShadowBtn);
+        addFeature(pageGfx, gfxContactBtn);
+        addFeature(pageGfx, gfxAoBtn);
+        addFeature(pageGfx, gfxAaBtn);
+        addFeature(pageGfx, gfxAnisoBtn);
+        addFeature(pageGfx, gfxCasBtn);
+        addFeature(pageGfx, gfxVolBtn);
+        addFeature(pageGfx, gfxTessBtn);
+        addFeature(pageGfx, gfxSsrBtn);
+        addFeature(pageGfx, gfxLodBtn);
         pageGfx.addView(sectionLabel(R.string.sec_perf));
         addFeature(pageGfx, perfAsyncBtn);
         addFeature(pageGfx, perfAffinityBtn);
@@ -1137,6 +1220,18 @@ public class Launcher extends Activity {
         i.putExtra("perf_latency", perfPref(p, PREF_PERF_LATENCY));
         i.putExtra("perf_cache", perfPref(p, PREF_PERF_CACHE));
         i.putExtra("perf_light", perfPref(p, PREF_PERF_LIGHT));
+        i.putExtra("gfx_scale", p.getInt(PREF_GFX_SCALE, 100));
+        i.putExtra("gfx_tex_low", gfxPref(p, PREF_GFX_TEX_LOW));
+        i.putExtra("gfx_shadow_low", gfxPref(p, PREF_GFX_SHADOW_LOW));
+        i.putExtra("gfx_contact_off", gfxPref(p, PREF_GFX_CONTACT_OFF));
+        i.putExtra("gfx_ao_off", gfxPref(p, PREF_GFX_AO_OFF));
+        i.putExtra("gfx_aa_smaa", gfxPref(p, PREF_GFX_AA_SMAA));
+        i.putExtra("gfx_aniso_tri", gfxPref(p, PREF_GFX_ANISO_TRI));
+        i.putExtra("gfx_cas", gfxPref(p, PREF_GFX_CAS));
+        i.putExtra("gfx_vol_off", gfxPref(p, PREF_GFX_VOL_OFF));
+        i.putExtra("gfx_tess_off", gfxPref(p, PREF_GFX_TESS_OFF));
+        i.putExtra("gfx_ssr_off", gfxPref(p, PREF_GFX_SSR_OFF));
+        i.putExtra("gfx_lod_low", gfxPref(p, PREF_GFX_LOD_LOW));
         i.putExtra("touch_mode", p.getString(PREF_TOUCH, "auto"));
         i.putExtra("pad_popup", p.getBoolean(PREF_PAD_POPUP, true));
         i.putExtra("hud_on", p.getBoolean(PREF_HUD, true));

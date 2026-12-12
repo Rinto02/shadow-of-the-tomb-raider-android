@@ -17,6 +17,55 @@
 
 extern void w64_reg_default(const char *key, const char *name, uint32_t type,
                             const void *data, uint32_t size);
+extern void w64_reg_force(const char *key, const char *name, uint32_t type,
+                          const void *data, uint32_t size);
+
+/* Graphics compression switches (Graphics & Controls, each on/off singly).
+ * The game stores graphics settings as DWORDs under
+ * HKCU\Software\Eidos Montreal\Shadow of the Tomb Raider\Graphics
+ * (value names verified against a real PC registry dump; enum order is the
+ * in-game option order, lowest first). Each switch forces its value at
+ * launch: ON = compressed/cheap value, OFF = normal value, so toggling a
+ * switch off deterministically restores quality. Unset env = ON (launcher
+ * always sends explicit 1/0). Called from SDL_main after Java setenv and
+ * after w64_userdir is known, before the guest reads the registry.
+ * No frame generation / FSR upscaling switch: this DX11 build has neither
+ * (DLSS/XeSS are DX12-only stubs here); FidelityFX CAS sharpening is the
+ * supported companion to Resolution Scale. MSAA is already disabled in
+ * dxvk.conf (d3d11.disableMsaa). */
+static int gfx_on(const char *name)
+{
+    const char *e = getenv(name);
+    return !(e && e[0] == '0');
+}
+void sottr_apply_gfx_switches(void)
+{
+    const char *k = "hkcu\\software\\eidos montreal\\shadow of the tomb raider\\graphics";
+    const char *se = getenv("W64_GFX_SCALE");
+    int scale = se ? atoi(se) : 100;
+    if (scale != 50 && scale != 75) scale = 100;
+    struct { const char *env, *name; uint32_t on, off; } sw[] = {
+        { NULL,                  "ResolutionModifier",        (uint32_t)scale * 10u, 1000 },
+        { "W64_GFX_TEX_LOW",     "TextureQuality",            0, 1 }, /* Low / Normal */
+        { "W64_GFX_ANISO_TRI",   "TextureFiltering",          0, 2 }, /* Trilinear / 4x AF */
+        { "W64_GFX_SHADOW_LOW",  "ShadowQuality",             1, 2 }, /* Low / Normal */
+        { "W64_GFX_CONTACT_OFF", "ScreenSpaceContactShadows", 0, 1 },
+        { "W64_GFX_AO_OFF",      "AmbientOcclusionQuality",   0, 1 }, /* Off / BTAO */
+        { "W64_GFX_AA_SMAA",     "AA",                        1, 2 }, /* SMAA / TAA (no MSAA) */
+        { "W64_GFX_CAS",         "CAS",                       1, 0 }, /* FidelityFX CAS sharpen */
+        { "W64_GFX_VOL_OFF",     "VolumetricLighting",        0, 1 },
+        { "W64_GFX_TESS_OFF",    "Tessellation",              0, 1 },
+        { "W64_GFX_SSR_OFF",     "ScreenSpaceReflections",    0, 1 },
+        { "W64_GFX_LOD_LOW",     "LevelOfDetail",             1, 2 }, /* Low / Normal */
+    };
+    for (size_t i = 0; i < sizeof sw / sizeof sw[0]; i++) {
+        uint32_t v = (!sw[i].env || gfx_on(sw[i].env)) ? sw[i].on : sw[i].off;
+        w64_reg_force(k, sw[i].name, 4 /* REG_DWORD */, &v, 4);
+    }
+    w64_log("[gfx] compression switches applied (scale=%d%% tex_low=%d shadow_low=%d ao_off=%d aa_smaa=%d cas=%d)",
+            scale, gfx_on("W64_GFX_TEX_LOW"), gfx_on("W64_GFX_SHADOW_LOW"),
+            gfx_on("W64_GFX_AO_OFF"), gfx_on("W64_GFX_AA_SMAA"), gfx_on("W64_GFX_CAS"));
+}
 
 static void ret_zero_(CPU *c) { RET(0); }
 static void ret_null_(CPU *c) { RET(0); }
