@@ -21,12 +21,12 @@ add_subdirectory(${ROOT}/gfx/dxvk dxvk)
 # third_party/ZeroFG, never committed). Presenter hook: gfx/dxvk/zerofg_presenter.cpp.
 if(EXISTS ${ROOT}/third_party/ZeroFG/CMakeLists.txt)
   set(ZEROFG_PREBUILT_SHADERS ON CACHE STRING "" FORCE)
-  set(ZEROFG_VULKAN_HEADERS_DIR "${CMAKE_SYSROOT}/usr/include" CACHE PATH "" FORCE)
+  set(ZEROFG_VULKAN_HEADERS_DIR "${ROOT}/third_party/Vulkan-Headers/include" CACHE PATH "" FORCE)
   add_subdirectory(${ROOT}/third_party/ZeroFG zerofg)
   target_link_libraries(hp_dxvk PUBLIC zerofg::zerofg)
   # DXVK's bundled Vulkan headers predate 1.3 (no VkPhysicalDeviceVulkan13Features /
-  # VkFormatFeatureFlags2, which ZeroFG needs); NDK sysroot headers first.
-  target_include_directories(hp_dxvk BEFORE PRIVATE "${CMAKE_SYSROOT}/usr/include")
+  # VkFormatFeatureFlags2, which ZeroFG needs); fetched 1.3 headers first.
+  target_include_directories(hp_dxvk BEFORE PRIVATE "${ROOT}/third_party/Vulkan-Headers/include")
   target_compile_features(hp_dxvk PRIVATE cxx_std_20)
 endif()
 

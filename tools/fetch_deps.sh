@@ -55,4 +55,9 @@ if [ ! -d ZeroFG/.git ]; then
   git -C ZeroFG checkout -q 2d15f6e
 fi
 
+if [ ! -d Vulkan-Headers/.git ]; then
+  echo "fetch Vulkan-Headers (ZeroFG needs Vulkan 1.3 headers; NDK/DXVK copies predate them)"
+  git clone -q --depth 1 --branch v1.3.280 https://github.com/KhronosGroup/Vulkan-Headers.git Vulkan-Headers
+fi
+
 echo "third_party ready"
