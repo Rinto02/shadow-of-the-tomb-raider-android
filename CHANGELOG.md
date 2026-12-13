@@ -1,8 +1,9 @@
 # Changelog
 
-## Unreleased
+## v1.0.3 (2026-12-13)
 
-- **Layout A on-screen controller (both joysticks):** right joystick added bottom-right for camera rotation (XInput RX/RY), ABXY diamond moved above it, D-pad above left stick, LB/LT + RB/RT rectangle shoulders, L3/R3/View/Menu kept. Right stick is independently draggable/resizable in Customize Controller Layout (saved as `RSTICK`); old saved layouts without it migrate ABXY/R3 to Layout A defaults so the camera stick is not covered. Dragging empty screen still looks around. Not device-verified yet.
+- **Layout A on-screen controller (both joysticks) — verified on device:** right joystick added bottom-right for camera rotation (XInput RX/RY; previously right axes were sent as 0,0, so camera rotation was missing), ABXY diamond moved above it, D-pad above left stick, LB/LT + RB/RT rectangle shoulders, L3/R3/View/Menu kept. Right stick is independently draggable/resizable in Customize Controller Layout (saved as `RSTICK`); old saved layouts without it migrate ABXY/R3 to Layout A defaults so the camera stick is not covered. Dragging empty screen still looks around. User device-tested 2026-12-13: all good, camera rotation works.
+- **Loggers off, errors only:** unchanged from v1.0.2 — runtime `w64_log` drops verbose unless `W64_LOG=1`, DXVK `DXVK_LOG_LEVEL=none` / error level, watchdog and input logging opt-in only. Crash/fatal lines kept.
 
 ## v1.0.2 (2026-12-13)
 
