@@ -31,6 +31,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <unordered_map>
 #include <vector>
@@ -72,6 +73,17 @@ struct State {
   VkInstance instance = VK_NULL_HANDLE;
   VkPhysicalDevice phys = VK_NULL_HANDLE;
   VkDevice device = VK_NULL_HANDLE;
+  // DXVK keeps several VkInstances alive at once (DXGI factory instance,
+  // D3D11 probe instance, ...): the 2026-12-13 092416 log shows it destroy
+  // the probe instance and then create the real device on the still-live
+  // factory instance. A single cached instance is therefore not enough:
+  // track every live instance, which instance owns each physical/logical
+  // device, and the real entry points captured while an instance was live.
+  std::unordered_map<VkInstance, uint32_t> instance_api;  // live -> apiVersion (0=unknown)
+  std::unordered_map<VkPhysicalDevice, VkInstance> phys_instance;
+  std::unordered_map<VkDevice, VkInstance> device_instance;
+  std::unordered_map<std::string, PFN_vkVoidFunction> captured;
+  VkInstance device_owner = VK_NULL_HANDLE;  // instance that owns `device`
   uint32_t api_version = VK_API_VERSION_1_0;
   bool sync2_enabled = false;
   bool storage_ext_enabled = false;
@@ -123,25 +135,66 @@ bool is_global_fn(const char* name) {
          !std::strcmp(name, "vkGetInstanceProcAddr");
 }
 
-template <typename T> T real_fn(const char* name) {
+bool instance_live(VkInstance inst) {
+  return inst && g.instance_api.count(inst);
+}
+VkInstance any_live_instance() {
+  if (instance_live(g.device_owner)) return g.device_owner;
+  if (instance_live(g.instance)) return g.instance;
+  for (auto& kv : g.instance_api) return kv.first;
+  return VK_NULL_HANDLE;
+}
+
+template <typename T> T real_fn(const char* name, VkInstance prefer = VK_NULL_HANDLE) {
   if (!g.real_gipa) return nullptr;
   // Global entry points must be queried with a NULL instance, never through
-  // the cached one: DXVK creates/destroys instances while probing adapters,
+  // a cached one: DXVK creates/destroys instances while probing adapters,
   // and querying through a destroyed instance is not a NULL return — the
   // vendor driver dereferences it and crashes (2026-12-13 log: signal 11
   // addr=0x14c8 in /vendor/lib64/hw/vulkan.adreno.so inside
-  // D3D11CreateDevice, ZeroFG x2, DD-Turnip v1.4.2). The previous fix only
-  // fell back to NULL after the stale-instance query already crashed.
+  // D3D11CreateDevice, ZeroFG x2, DD-Turnip v1.4.2).
   if (is_global_fn(name))
     return reinterpret_cast<T>(g.real_gipa(VK_NULL_HANDLE, name));
-  auto f = g.instance ? g.real_gipa(g.instance, name) : nullptr;
-  if (!f) f = g.real_gipa(VK_NULL_HANDLE, name);
-  return reinterpret_cast<T>(f);
+  // Non-global entry points must be queried through a LIVE instance:
+  // vkGetInstanceProcAddr(NULL, "vkCreateDevice") returns NULL by spec.
+  // That is exactly what broke the real device creation in the
+  // 2026-12-13 092416 log: DXVK destroyed its probe instance (our single
+  // cached instance, cleared on destroy), then created the real device on
+  // the still-live DXGI factory instance — we resolved vkCreateDevice
+  // through NULL, got NULL, and returned INITIALIZATION_FAILED instead of
+  // failing open. Try the owning instance first, then any live instance,
+  // then the pointer captured when DXVK itself queried it on a live
+  // instance (loader trampolines dispatch on the handle argument).
+  VkInstance candidates[3] = {prefer, g.device_owner, g.instance};
+  for (VkInstance inst : candidates) {
+    if (!instance_live(inst)) continue;
+    if (auto f = g.real_gipa(inst, name)) {
+      g.captured[name] = f;
+      return reinterpret_cast<T>(f);
+    }
+  }
+  for (auto& kv : g.instance_api) {
+    if (auto f = g.real_gipa(kv.first, name)) {
+      g.captured[name] = f;
+      return reinterpret_cast<T>(f);
+    }
+  }
+  auto it = g.captured.find(name);
+  return it != g.captured.end() ? reinterpret_cast<T>(it->second) : nullptr;
 }
 template <typename T> T dev_fn(const char* name) {
   if (g.real_gdpa && g.device)
     if (auto f = g.real_gdpa(g.device, name)) return reinterpret_cast<T>(f);
   return real_fn<T>(name);
+}
+template <typename T> T dev_fn_for(VkDevice dev, const char* name) {
+  // Resolve against the device the caller actually passed, not whichever
+  // probe/final device happens to be cached in g.device.
+  if (g.real_gdpa && dev)
+    if (auto f = g.real_gdpa(dev, name)) return reinterpret_cast<T>(f);
+  auto it = g.device_instance.find(dev);
+  return real_fn<T>(name, it != g.device_instance.end() ? it->second
+                                                         : VK_NULL_HANDLE);
 }
 
 VkSemaphore next_sem() {
@@ -177,7 +230,8 @@ bool make_history() {
   auto bind = dev_fn<PFN_vkBindImageMemory>("vkBindImageMemory");
   auto create_view = dev_fn<PFN_vkCreateImageView>("vkCreateImageView");
   auto get_mem_props = real_fn<PFN_vkGetPhysicalDeviceMemoryProperties>(
-      "vkGetPhysicalDeviceMemoryProperties");
+      "vkGetPhysicalDeviceMemoryProperties", g.device_owner);
+  if (!get_mem_props) return false;
   VkPhysicalDeviceMemoryProperties mp{};
   get_mem_props(g.phys, &mp);
   for (int i = 0; i < 2; i++) {
@@ -234,8 +288,14 @@ bool ensure_fg() {
     if (g.fg_tried && !g.fg) return false;
     g.fg_tried = true;
     for (auto backend : {zerofg::Backend::kAuto, zerofg::Backend::kCompat}) {
+      VkInstance owner = instance_live(g.device_owner) ? g.device_owner
+                                                        : any_live_instance();
+      if (!owner) {
+        ZLOG("ZeroFG create: no live instance owns the device; failing open");
+        return false;
+      }
       zerofg::CreateInfo info;
-      info.vulkan.instance = g.instance;
+      info.vulkan.instance = owner;
       info.vulkan.physical_device = g.phys;
       info.vulkan.device = g.device;
       info.vulkan.get_instance_proc_addr = g.real_gipa;
@@ -246,10 +306,18 @@ bool ensure_fg() {
       // Effective version = min(instance apiVersion, device apiVersion).
       VkPhysicalDeviceProperties props{};
       if (auto get_props = real_fn<PFN_vkGetPhysicalDeviceProperties>(
-              "vkGetPhysicalDeviceProperties"))
+              "vkGetPhysicalDeviceProperties", owner))
         get_props(g.phys, &props);
+      uint32_t owner_api = g.instance_api.count(owner) && g.instance_api[owner]
+                               ? g.instance_api[owner] : g.api_version;
       info.capabilities.effective_api_version =
-          std::min(g.api_version, props.apiVersion);
+          std::min(owner_api, props.apiVersion);
+      ZLOG("ZeroFG create: owner api %u.%u device api %u.%u sync2 %d storageExt %d f16 %d",
+           VK_API_VERSION_MAJOR(owner_api), VK_API_VERSION_MINOR(owner_api),
+           VK_API_VERSION_MAJOR(props.apiVersion),
+           VK_API_VERSION_MINOR(props.apiVersion),
+           int(g.sync2_enabled), int(g.storage_ext_enabled),
+           int(g.float16_enabled));
       info.capabilities.synchronization2_enabled = g.sync2_enabled;
       info.capabilities.shader_storage_image_extended_formats_enabled = g.storage_ext_enabled;
       info.capabilities.shader_float16_enabled = g.float16_enabled;
@@ -359,23 +427,25 @@ VkResult VKAPI_CALL wrap_CreateInstance(const VkInstanceCreateInfo* ci,
     bumped = false;
   }
   if (r == VK_SUCCESS && out && *out) {
+    uint32_t api = (ci && ci->pApplicationInfo)
+        ? (bumped ? VK_API_VERSION_1_3 : ci->pApplicationInfo->apiVersion)
+        : VK_API_VERSION_1_0;
+    g.instance_api[*out] = api;
     g.instance = *out;
-    g.real_gdpa = nullptr;  // re-resolve against the new instance
-    if (ci && ci->pApplicationInfo)
-      g.api_version = bumped ? VK_API_VERSION_1_3
-                             : ci->pApplicationInfo->apiVersion;
-    ZLOG("instance created api %u.%u%s",
-         VK_API_VERSION_MAJOR(g.api_version),
-         VK_API_VERSION_MINOR(g.api_version), bumped ? " (bumped)" : "");
+    g.api_version = api;
+    ZLOG("instance created api %u.%u%s (%zu live instances)",
+         VK_API_VERSION_MAJOR(api), VK_API_VERSION_MINOR(api),
+         bumped ? " (bumped)" : "", g.instance_api.size());
   } else {
     ZLOG("vkCreateInstance failed (%d)", int(r));
   }
   return r;
 }
 
-bool device_extension_available(VkPhysicalDevice phys, const char* want) {
+bool device_extension_available(VkPhysicalDevice phys, const char* want,
+                                VkInstance owner = VK_NULL_HANDLE) {
   auto enumerate = real_fn<PFN_vkEnumerateDeviceExtensionProperties>(
-      "vkEnumerateDeviceExtensionProperties");
+      "vkEnumerateDeviceExtensionProperties", owner);
   if (!enumerate) return false;
   uint32_t count = 0;
   if (enumerate(phys, nullptr, &count, nullptr) != VK_SUCCESS || !count)
@@ -404,9 +474,17 @@ VkResult VKAPI_CALL wrap_CreateDevice(VkPhysicalDevice phys, const VkDeviceCreat
   // crashes instead of returning an error. Use the extension form instead:
   // set the field in DXVK's existing struct when present, otherwise append
   // VkPhysicalDeviceSynchronization2FeaturesKHR + enable its extension.
-  auto create = real_fn<PFN_vkCreateDevice>("vkCreateDevice");
+  // Resolve through the instance that owns this physical device (DXVK
+  // may have destroyed a different probe instance since; see real_fn).
+  VkInstance owner = VK_NULL_HANDLE;
+  if (auto it = g.phys_instance.find(phys); it != g.phys_instance.end())
+    owner = it->second;
+  if (!instance_live(owner)) owner = any_live_instance();
+  auto create = real_fn<PFN_vkCreateDevice>("vkCreateDevice", owner);
   if (!create) {
-    ZLOG("vkCreateDevice unresolved; ZeroFG off");
+    ZLOG("vkCreateDevice unresolved (owner_live %d, %zu live instances, captured %d); ZeroFG off",
+         int(instance_live(owner)), g.instance_api.size(),
+         int(g.captured.count("vkCreateDevice")));
     g.disabled = true;
     return VK_ERROR_INITIALIZATION_FAILED;
   }
@@ -415,7 +493,7 @@ VkResult VKAPI_CALL wrap_CreateDevice(VkPhysicalDevice phys, const VkDeviceCreat
   // Query support before claiming anything enabled.
   VkPhysicalDeviceFeatures supported{};
   if (auto get_feats = real_fn<PFN_vkGetPhysicalDeviceFeatures>(
-          "vkGetPhysicalDeviceFeatures"))
+          "vkGetPhysicalDeviceFeatures", owner))
     get_feats(phys, &supported);
   // Query support in the form the device actually advertises: core 1.2/1.3
   // feature structs only when the physical device reports >= 1.3, otherwise
@@ -424,7 +502,7 @@ VkResult VKAPI_CALL wrap_CreateDevice(VkPhysicalDevice phys, const VkDeviceCreat
   // some drivers crash on instead of ignoring).
   VkPhysicalDeviceProperties dev_props{};
   if (auto get_props = real_fn<PFN_vkGetPhysicalDeviceProperties>(
-          "vkGetPhysicalDeviceProperties"))
+          "vkGetPhysicalDeviceProperties", owner))
     get_props(phys, &dev_props);
   VkPhysicalDeviceVulkan12Features sup12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
   VkPhysicalDeviceVulkan13Features sup13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
@@ -437,14 +515,14 @@ VkResult VKAPI_CALL wrap_CreateDevice(VkPhysicalDevice phys, const VkDeviceCreat
     sup12.pNext = &sup13; f2.pNext = &sup12;
   } else {
     void** tail = &f2.pNext;
-    if (device_extension_available(phys, VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME)) {
+    if (device_extension_available(phys, VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME, owner)) {
       *tail = &sup_sync2; tail = &sup_sync2.pNext;
     }
-    if (device_extension_available(phys, VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME)) {
+    if (device_extension_available(phys, VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME, owner)) {
       *tail = &sup_f16; tail = &sup_f16.pNext;
     }
   }
-  if (auto get2 = real_fn<PFN_vkGetPhysicalDeviceFeatures2>("vkGetPhysicalDeviceFeatures2"))
+  if (auto get2 = real_fn<PFN_vkGetPhysicalDeviceFeatures2>("vkGetPhysicalDeviceFeatures2", owner))
     get2(phys, &f2);
   if (dev_props.apiVersion < VK_API_VERSION_1_3) {
     sup13.synchronization2 = sup_sync2.synchronization2;
@@ -456,6 +534,7 @@ VkResult VKAPI_CALL wrap_CreateDevice(VkPhysicalDevice phys, const VkDeviceCreat
        int(sup13.synchronization2), int(sup12.shaderFloat16),
        ci->enabledExtensionCount);
 
+  g.sync2_enabled = g.storage_ext_enabled = g.float16_enabled = false;
   // Walk DXVK's chain (call-scoped, DXVK-owned): set fields in place in
   // whichever form DXVK already uses.
   bool have_sync2_struct = false, have_f16_struct = false;
@@ -527,7 +606,7 @@ VkResult VKAPI_CALL wrap_CreateDevice(VkPhysicalDevice phys, const VkDeviceCreat
   std::vector<const char*> extensions;
   bool appended_sync2 = false;
   if (!have_sync2_struct && sup13.synchronization2 &&
-      device_extension_available(phys, VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME)) {
+      device_extension_available(phys, VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME, owner)) {
     bool already_enabled = false;
     for (uint32_t i = 0; i < ci->enabledExtensionCount; i++) {
       extensions.push_back(ci->ppEnabledExtensionNames[i]);
@@ -556,6 +635,7 @@ VkResult VKAPI_CALL wrap_CreateDevice(VkPhysicalDevice phys, const VkDeviceCreat
        int(appended_sync2), int(g.sync2_enabled), int(g.storage_ext_enabled),
        int(g.float16_enabled));
   VkResult r = create(phys, &copy, alloc, out);
+  bool augmented_ok = (r == VK_SUCCESS);
   if (r != VK_SUCCESS) {  // fail open: DXVK's original create info
     ZLOG("augmented vkCreateDevice failed (%d, appended_sync2 %d); retrying original, ZeroFG off",
          int(r), int(appended_sync2));
@@ -565,9 +645,20 @@ VkResult VKAPI_CALL wrap_CreateDevice(VkPhysicalDevice phys, const VkDeviceCreat
   }
   if (r == VK_SUCCESS && out && *out) {
     g.phys = phys; g.device = *out;
-    ZLOG("device captured api %u.%u sync2 %d storageExt %d f16 %d",
+    g.device_instance[*out] = owner;
+    g.device_owner = owner;
+    if (instance_live(owner)) {
+      g.instance = owner;
+      if (g.instance_api[owner]) g.api_version = g.instance_api[owner];
+    }
+    // A probe device failing augmented creation must not disable ZeroFG
+    // for the real device created afterwards (and vice versa the retry
+    // path above already set disabled for a non-augmented device).
+    if (augmented_ok && g.api_version >= VK_API_VERSION_1_3) g.disabled = false;
+    ZLOG("device captured api %u.%u sync2 %d storageExt %d f16 %d owner_live %d (%zu live instances)",
          VK_API_VERSION_MAJOR(g.api_version), VK_API_VERSION_MINOR(g.api_version),
-         g.sync2_enabled, g.storage_ext_enabled, g.float16_enabled);
+         g.sync2_enabled, g.storage_ext_enabled, g.float16_enabled,
+         int(instance_live(owner)), g.instance_api.size());
   } else {
     ZLOG("vkCreateDevice failed (%d)", int(r));
   }
@@ -575,13 +666,13 @@ VkResult VKAPI_CALL wrap_CreateDevice(VkPhysicalDevice phys, const VkDeviceCreat
 }
 
 void VKAPI_CALL wrap_GetDeviceQueue(VkDevice dev, uint32_t family, uint32_t index, VkQueue* out) {
-  auto fn = dev_fn<PFN_vkGetDeviceQueue>("vkGetDeviceQueue");
+  auto fn = dev_fn_for<PFN_vkGetDeviceQueue>(dev, "vkGetDeviceQueue");
   if (!fn) { if (out) *out = VK_NULL_HANDLE; return; }
   fn(dev, family, index, out);
   if (out && *out) g.queue_family[*out] = family;
 }
 void VKAPI_CALL wrap_GetDeviceQueue2(VkDevice dev, const VkDeviceQueueInfo2* info, VkQueue* out) {
-  auto fn = dev_fn<PFN_vkGetDeviceQueue2>("vkGetDeviceQueue2");
+  auto fn = dev_fn_for<PFN_vkGetDeviceQueue2>(dev, "vkGetDeviceQueue2");
   if (!fn) { if (out) *out = VK_NULL_HANDLE; return; }
   fn(dev, info, out);
   if (out && *out && info) g.queue_family[*out] = info->queueFamilyIndex;
@@ -596,7 +687,7 @@ VkResult VKAPI_CALL wrap_CreateSwapchainKHR(VkDevice dev, const VkSwapchainCreat
   copy.presentMode = VK_PRESENT_MODE_FIFO_KHR;  // MAILBOX would drop generated frames
   uint32_t want = uint32_t(multiplier()) + 3;
   if (copy.minImageCount < want) copy.minImageCount = want;
-  auto create_sc = dev_fn<PFN_vkCreateSwapchainKHR>("vkCreateSwapchainKHR");
+  auto create_sc = dev_fn_for<PFN_vkCreateSwapchainKHR>(dev, "vkCreateSwapchainKHR");
   if (!create_sc) { g.disabled = true; return VK_ERROR_INITIALIZATION_FAILED; }
   VkResult r = create_sc(dev, &copy, alloc, out);
   if (r != VK_SUCCESS) {
@@ -605,12 +696,25 @@ VkResult VKAPI_CALL wrap_CreateSwapchainKHR(VkDevice dev, const VkSwapchainCreat
     return create_sc(dev, ci, alloc, out);
   }
   std::lock_guard<std::mutex> lk(g.mu);
+  if (dev == g.device) destroy_history();  // extent/format may have changed
+  else {  // swapchain device is authoritative for the present path
+    ZLOG("swapchain on different device than captured; adopting it");
+    g.hist[0] = g.hist[1] = VK_NULL_HANDLE;
+    g.hist_mem[0] = g.hist_mem[1] = VK_NULL_HANDLE;
+    g.hist_view[0] = g.hist_view[1] = VK_NULL_HANDLE;
+    g.device = dev;
+    if (auto it = g.device_instance.find(dev); it != g.device_instance.end()) {
+      g.device_owner = it->second;
+      if (instance_live(it->second)) g.instance = it->second;
+    }
+    g.fg.reset(); g.fg_tried = false;
+    g.pool = VK_NULL_HANDLE; g.pool_family = UINT32_MAX;
+  }
   g.swapchain = *out;
   g.format = ci->imageFormat;
   g.extent = ci->imageExtent;
   g.images.clear(); g.views.clear();
   g.hist_valid = false;
-  destroy_history();  // extent/format may have changed
   ZLOG("swapchain %ux%u format %d images>=%u FIFO", g.extent.width, g.extent.height,
        int(g.format), copy.minImageCount);
   return r;
@@ -621,29 +725,30 @@ void VKAPI_CALL wrap_DestroySwapchainKHR(VkDevice dev, VkSwapchainKHR sc,
   {
     std::lock_guard<std::mutex> lk(g.mu);
     if (sc == g.swapchain) {
-      auto dv = dev_fn<PFN_vkDestroyImageView>("vkDestroyImageView");
+      auto dv = dev_fn_for<PFN_vkDestroyImageView>(dev, "vkDestroyImageView");
       for (auto v : g.views) if (v && dv) dv(dev, v, nullptr);
       g.views.clear(); g.images.clear();
       g.swapchain = VK_NULL_HANDLE;
       g.hist_valid = false;
     }
   }
-  if (auto fn = dev_fn<PFN_vkDestroySwapchainKHR>("vkDestroySwapchainKHR"))
+  if (auto fn = dev_fn_for<PFN_vkDestroySwapchainKHR>(dev, "vkDestroySwapchainKHR"))
     fn(dev, sc, alloc);
 }
 
 VkResult VKAPI_CALL wrap_GetSwapchainImagesKHR(VkDevice dev, VkSwapchainKHR sc,
                                                uint32_t* count, VkImage* images) {
-  auto get_images = dev_fn<PFN_vkGetSwapchainImagesKHR>("vkGetSwapchainImagesKHR");
+  auto get_images = dev_fn_for<PFN_vkGetSwapchainImagesKHR>(dev, "vkGetSwapchainImagesKHR");
   if (!get_images) return VK_ERROR_INITIALIZATION_FAILED;
   VkResult r = get_images(dev, sc, count, images);
   if (r == VK_SUCCESS && images && count && sc == g.swapchain) {
     std::lock_guard<std::mutex> lk(g.mu);
     g.images.assign(images, images + *count);
-    auto dv = dev_fn<PFN_vkDestroyImageView>("vkDestroyImageView");
-    for (auto v : g.views) if (v) dv(dev, v, nullptr);
+    auto dv = dev_fn_for<PFN_vkDestroyImageView>(dev, "vkDestroyImageView");
+    for (auto v : g.views) if (v && dv) dv(dev, v, nullptr);
     g.views.assign(*count, VK_NULL_HANDLE);
-    auto cv = dev_fn<PFN_vkCreateImageView>("vkCreateImageView");
+    auto cv = dev_fn_for<PFN_vkCreateImageView>(dev, "vkCreateImageView");
+    if (!cv) return r;
     for (uint32_t i = 0; i < *count; i++) {
       VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
       vi.image = g.images[i]; vi.viewType = VK_IMAGE_VIEW_TYPE_2D; vi.format = g.format;
@@ -847,12 +952,17 @@ VkResult VKAPI_CALL wrap_QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* 
 }
 
 void VKAPI_CALL wrap_DestroyDevice(VkDevice dev, const VkAllocationCallbacks* alloc) {
+  // Resolve the real entry point BEFORE clearing state: afterwards
+  // dev_fn() has no device/instance left to resolve through and the
+  // device would silently never be destroyed.
+  auto fn = dev_fn_for<PFN_vkDestroyDevice>(dev, "vkDestroyDevice");
   {
     std::lock_guard<std::mutex> lk(g.mu);
     if (dev == g.device) {
       g.fg.reset();
       destroy_history();
       g.device = VK_NULL_HANDLE;
+      g.device_owner = VK_NULL_HANDLE;
       g.swapchain = VK_NULL_HANDLE;
       g.images.clear(); g.views.clear();
       g.pool = VK_NULL_HANDLE; g.pool_family = UINT32_MAX;
@@ -862,35 +972,83 @@ void VKAPI_CALL wrap_DestroyDevice(VkDevice dev, const VkAllocationCallbacks* al
       g.queue_family.clear();
       g.hist_valid = false; g.fg_tried = false;
     }
+    g.device_instance.erase(dev);
   }
-  if (auto fn = dev_fn<PFN_vkDestroyDevice>("vkDestroyDevice")) fn(dev, alloc);
+  if (fn) fn(dev, alloc);
+  else ZLOG("vkDestroyDevice unresolved; device leaked");
 }
 
 void VKAPI_CALL wrap_DestroyInstance(VkInstance inst, const VkAllocationCallbacks* alloc) {
-  // Clear cached handles BEFORE destroying: a stale g.instance queried
-  // later crashes inside the vendor driver instead of returning NULL
-  // (2026-12-13 log). DXVK destroys instances while probing adapters.
-  auto fn = real_fn<PFN_vkDestroyInstance>("vkDestroyInstance");
-  if (inst && inst == g.instance) {
-    ZLOG("vkDestroyInstance: clearing cached instance/device state");
+  // DXVK destroys probe instances while other instances (DXGI factory)
+  // stay alive and later create the real device (2026-12-13 092416 log).
+  // Only forget THIS instance: clearing all cached state here is what
+  // made the following vkCreateDevice resolve through NULL and fail.
+  // Never query through the instance after destroying it either — the
+  // vendor driver dereferences a destroyed instance and crashes instead
+  // of returning NULL (2026-12-13 085017 log).
+  auto fn = real_fn<PFN_vkDestroyInstance>("vkDestroyInstance", inst);
+  if (inst) {
     std::lock_guard<std::mutex> lk(g.mu);
-    g.fg.reset();
-    destroy_history();
-    g.instance = VK_NULL_HANDLE;
-    g.phys = VK_NULL_HANDLE;
-    g.device = VK_NULL_HANDLE;
-    g.real_gdpa = nullptr;
-    g.swapchain = VK_NULL_HANDLE;
-    g.images.clear(); g.views.clear();
-    g.pool = VK_NULL_HANDLE; g.pool_family = UINT32_MAX;
-    std::memset(g.cmds, 0, sizeof g.cmds);
-    std::memset(g.fences, 0, sizeof g.fences);
-    std::memset(g.sems, 0, sizeof g.sems);
-    g.queue_family.clear();
-    g.hist_valid = false; g.fg_tried = false;
-    g.sync2_enabled = g.storage_ext_enabled = g.float16_enabled = false;
+    bool owns_device = (inst == g.device_owner);
+    g.instance_api.erase(inst);
+    for (auto it = g.phys_instance.begin(); it != g.phys_instance.end();) {
+      if (it->second == inst) it = g.phys_instance.erase(it);
+      else ++it;
+    }
+    if (owns_device) {
+      // Device should already be destroyed; if not, its handles die with
+      // the instance, so just forget them (destroying history images on
+      // a device whose instance is going away is not safe either).
+      g.fg.reset();
+      g.hist[0] = g.hist[1] = VK_NULL_HANDLE;
+      g.hist_mem[0] = g.hist_mem[1] = VK_NULL_HANDLE;
+      g.hist_view[0] = g.hist_view[1] = VK_NULL_HANDLE;
+      g.device = VK_NULL_HANDLE;
+      g.device_owner = VK_NULL_HANDLE;
+      g.phys = VK_NULL_HANDLE;
+      g.swapchain = VK_NULL_HANDLE;
+      g.images.clear(); g.views.clear();
+      g.pool = VK_NULL_HANDLE; g.pool_family = UINT32_MAX;
+      std::memset(g.cmds, 0, sizeof g.cmds);
+      std::memset(g.fences, 0, sizeof g.fences);
+      std::memset(g.sems, 0, sizeof g.sems);
+      g.queue_family.clear();
+      g.hist_valid = false; g.fg_tried = false;
+      g.sync2_enabled = g.storage_ext_enabled = g.float16_enabled = false;
+    }
+    if (g.instance == inst) g.instance = any_live_instance();
+    ZLOG("vkDestroyInstance: owns_device %d, %zu live instances remain",
+         int(owns_device), g.instance_api.size());
   }
   if (fn) fn(inst, alloc);
+  else ZLOG("vkDestroyInstance unresolved; instance leaked");
+}
+
+VkResult VKAPI_CALL wrap_EnumeratePhysicalDevices(VkInstance inst, uint32_t* count,
+                                                  VkPhysicalDevice* devices) {
+  auto fn = real_fn<PFN_vkEnumeratePhysicalDevices>("vkEnumeratePhysicalDevices", inst);
+  if (!fn) return VK_ERROR_INITIALIZATION_FAILED;
+  VkResult r = fn(inst, count, devices);
+  if ((r == VK_SUCCESS || r == VK_INCOMPLETE) && devices && count) {
+    for (uint32_t i = 0; i < *count; i++) g.phys_instance[devices[i]] = inst;
+    ZLOG("vkEnumeratePhysicalDevices: %u devices on instance (%zu live instances)",
+         *count, g.instance_api.size());
+  }
+  return r;
+}
+
+VkResult VKAPI_CALL wrap_EnumeratePhysicalDeviceGroups(
+    VkInstance inst, uint32_t* count, VkPhysicalDeviceGroupProperties* groups) {
+  auto fn = real_fn<PFN_vkEnumeratePhysicalDeviceGroups>(
+      "vkEnumeratePhysicalDeviceGroups", inst);
+  if (!fn) return VK_ERROR_INITIALIZATION_FAILED;
+  VkResult r = fn(inst, count, groups);
+  if ((r == VK_SUCCESS || r == VK_INCOMPLETE) && groups && count) {
+    for (uint32_t i = 0; i < *count; i++)
+      for (uint32_t j = 0; j < groups[i].physicalDeviceCount; j++)
+        g.phys_instance[groups[i].physicalDevices[j]] = inst;
+  }
+  return r;
 }
 
 PFN_vkVoidFunction lookup(const char* name) {
@@ -898,6 +1056,9 @@ PFN_vkVoidFunction lookup(const char* name) {
   if (!std::strcmp(name, "vkCreateInstance")) return PFN_vkVoidFunction(wrap_CreateInstance);
   if (!std::strcmp(name, "vkDestroyInstance")) return PFN_vkVoidFunction(wrap_DestroyInstance);
   if (!std::strcmp(name, "vkCreateDevice")) return PFN_vkVoidFunction(wrap_CreateDevice);
+  if (!std::strcmp(name, "vkEnumeratePhysicalDevices")) return PFN_vkVoidFunction(wrap_EnumeratePhysicalDevices);
+  if (!std::strcmp(name, "vkEnumeratePhysicalDeviceGroups")) return PFN_vkVoidFunction(wrap_EnumeratePhysicalDeviceGroups);
+  if (!std::strcmp(name, "vkEnumeratePhysicalDeviceGroupsKHR")) return PFN_vkVoidFunction(wrap_EnumeratePhysicalDeviceGroups);
   if (!std::strcmp(name, "vkDestroyDevice")) return PFN_vkVoidFunction(wrap_DestroyDevice);
   if (!std::strcmp(name, "vkGetDeviceQueue")) return PFN_vkVoidFunction(wrap_GetDeviceQueue);
   if (!std::strcmp(name, "vkGetDeviceQueue2")) return PFN_vkVoidFunction(wrap_GetDeviceQueue2);
@@ -922,15 +1083,23 @@ extern "C" PFN_vkVoidFunction sottr_zerofg_gipa(void* real_gipa, VkInstance inst
   auto real = reinterpret_cast<PFN_vkGetInstanceProcAddr>(real_gipa);
   if (!multiplier() || !name) return real(inst, name);  // off: pure pass-through
   if (!g.real_gipa) g.real_gipa = real;
-  if (inst && inst != g.instance) {
-    // DXVK may create/destroy several instances (adapter enumeration, then
-    // device); a stale cached instance makes driver proc-addr lookups
-    // return NULL. Always track the live one.
-    g.instance = inst;
-    g.real_gdpa = nullptr;
+  if (inst) {
+    // DXVK keeps several instances alive at once and destroys probe
+    // instances while the factory instance lives on. Track every live
+    // instance (apiVersion filled in by wrap_CreateInstance; 0 = seen
+    // here first) instead of overwriting one cached handle, and do not
+    // drop real_gdpa: it dispatches on the device argument.
+    if (!g.instance_api.count(inst)) g.instance_api[inst] = 0;
+    if (!instance_live(g.instance)) g.instance = inst;
+    // Capture the real entry point while this instance is live. If DXVK
+    // later destroys every instance we know about, the captured loader
+    // trampoline still dispatches on the handle argument — resolving
+    // through NULL instead returns NULL for non-global functions, which
+    // is what failed the real vkCreateDevice in the 092416 log.
+    if (auto rp = real(inst, name)) g.captured[name] = rp;
   }
   if (!std::strcmp(name, "vkGetDeviceProcAddr")) {
-    if (!g.real_gdpa)
+    if (!g.real_gdpa && inst)
       g.real_gdpa = reinterpret_cast<PFN_vkGetDeviceProcAddr>(
           real(inst, "vkGetDeviceProcAddr"));
     return PFN_vkVoidFunction(wrap_GetDeviceProcAddr);
