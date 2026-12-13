@@ -1,6 +1,6 @@
 # Shadow of the Tomb Raider Android — Port Status & Verification Ledger
 
-Last updated: **2026-12-12**. This ledger records only what has been verified for **this game**. Earlier versions of this file contained status/benchmark data inherited from the upstream runtime this project was forked from (a different game); those claims did not apply here and have been removed.
+Last updated: **2026-12-13** (v1.0.2). This ledger records only what has been verified for **this game**. Earlier versions of this file contained status/benchmark data inherited from the upstream runtime this project was forked from (a different game); those claims did not apply here and have been removed.
 
 ## Target
 
@@ -19,7 +19,7 @@ Last updated: **2026-12-12**. This ledger records only what has been verified fo
 ## Architecture
 
 - **CPU:** On-device x86-64 → ARM64 Cranelift Lazy JIT (`jit/`, `libsottrjit.a`, `sottrjit-v4`) with persistent disk code cache. Functions compile on demand as the game reaches them; the cache survives launches and in-place APK updates (stable signing).
-- **Graphics:** Direct3D 11 + DXGI → DXVK-Native 1.9.2b (`gfx/dxvk/`, `gfx/hp_d3d11.cpp`) → Vulkan. DXVK is only the D3D11→Vulkan translation layer; game CPU code runs as native ARM64. No Wine/Box64/emulator.
+- **Graphics:** Direct3D 11 + DXGI → DXVK-Native 1.9.2b (`gfx/dxvk/`, `gfx/hp_d3d11.cpp`) → Vulkan. DXVK is only the D3D11→Vulkan translation layer; game CPU code runs as native ARM64. No Wine/Box64/emulator. Optional ZeroFG frame generation (Off/x2/x3/x4, off by default) interposes the DXVK Vulkan presenter (`gfx/dxvk/zerofg_presenter.cpp`).
 - **Audio:** WASAPI → SDL3 AAudio (working in gameplay; quality still being tuned).
 - **Input:** XInput + Windows.Gaming.Input + Win32 raw input + customizable touch overlay (`PadView.java`), real gamepad with connected-name popup — verified in gameplay screenshots.
 - **Win64 runtime:** Clean-room implementations in `runtime/src/` adapted for this game (kernel32/user32/MSVCP/UCRT, offline-faked Steam with AppID `750920`, EOS offline/no-platform, Bink and other DLL stubs/semantics as needed).
@@ -46,6 +46,8 @@ Last updated: **2026-12-12**. This ledger records only what has been verified fo
 | Main menu | **PASS** | Device screenshot `docs/screenshots/02-main-menu-22fps.jpg` (2026-12-12) |
 | Gameplay | **PASS** | Device screenshots `docs/screenshots/05`–`11` (2026-12-12): climbing, axe climb, town |
 | FPS / thermals | **MEASURED** | HUD in screenshots: menu 22 FPS, cutscenes 24–26, gameplay 16–26 FPS; GPU 84–100% (GPU-bound), battery 34–42 °C; stutter/heat at 720p known, 540p/low recommended |
+| **ZeroFG frame generation x2** | **PASS** | Log `sottr-log-20261213-153015` (code 1104, 540p/Balanced, 60 FPS cap, system Adreno driver 512.800.75): `ZeroFG ready 960x448 format 37 x2`, generated 1201 @ 3694 presents, skipped 0, zero present-gate failures. Gameplay ~1:1 true x2; 60 FPS menus stall (FIFO saturated) — 30 FPS cap recommended. HUD FPS counts real frames only |
+| Performance/graphics switches (5 + 12 individual) | **PASS (applied)** | Same log: all 12 graphics-compression switches applied (scale 100%); per-switch heat/FPS benefit still A/B testing |
 | Saves, controls, audio quality | **PARTIAL** | Profile/saves pass, touch overlay + gamepad working in screenshots; audio quality/long-session stability still being tuned |
 
 ### Boot blockers fixed so far (2026-12-11, in order)

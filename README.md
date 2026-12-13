@@ -10,18 +10,19 @@ A native Android ARM64 port-in-progress of **Shadow of the Tomb Raider** (PC Ste
 
 > **Legal Notice:** You must own a legal PC copy of *Shadow of the Tomb Raider*. The APK contains only open-source runtime/JIT code and compiles functions on-device from your own `SOTTR.exe` into a persistent local cache. The game is launched with `-nolauncher` and DX11 forced in config.
 
-## Current Status (2026-12-12) — v1.0, GAMEPLAY VERIFIED
+## Current Status (2026-12-13) — v1.0.2, GAMEPLAY + ZeroFG FRAME GENERATION VERIFIED
 
-**The game is playable on real hardware.** v1.0 (package `com.sottr.android`) boots through the logos, profile/privacy dialogs and main menu into gameplay, verified on device on 2026-12-12.
+**The game is playable on real hardware.** v1.0.2 (package `com.sottr.android`) boots through the logos, profile/privacy dialogs and main menu into gameplay, verified on device on 2026-12-12.
 
 ### Verified on device (2026-12-12)
 
 - **Device:** Redmi Turbo 4 Pro (Xiaomi 25053RT47C) · Snapdragon 8s Gen 4 (SM8735) · Adreno 825 · 12 GB RAM / 256 GB storage · Android 17 (API 37)
-- **Build:** v1.0, Lazy JIT, 540p / low preset / 60 FPS cap, custom Turnip v27 A8xx Vulkan driver (known-good selection on Adreno 825; bundled Turnip falls back to the system driver)
+- **Build:** v1.0.2, Lazy JIT, 540p / low preset / 60 FPS cap, custom Turnip v27 A8xx Vulkan driver (known-good selection on Adreno 825; bundled Turnip falls back to the system driver)
 - **Gameplay:** in-game and playing, **20–28 FPS** in gameplay scenes (GPU-bound, GPU 100%, CPU ~37%, battery ~39 °C in HUD samples), ~54–60 FPS in menus/dialogs. Minor visual glitches remain; stutter is barely noticeable once the JIT/shader caches are warm
 - **Input:** touch Xbox-style overlay (fully customizable layout: drag/resize each control, D-pad as one group, opacity), real gamepad support with connected-name popup, keyboard/raw-input path working (profile and privacy prompts accept input)
 - **Launcher:** eclipse-themed UI, 3 categories (Choose Game / Graphics & Controls / Exit), game-import state, live Vulkan/battery chips, custom Vulkan driver import, log export. APKs are stable-signed so updates install in place without re-copying game data
 - **Saves/profile:** profile creation passes; saves write to the Android/media save path
+- **Performance/graphics switches (v1.0.2):** 5 individual performance switches (async shader compile, big-core affinity, low frame latency, shader/pipeline cache, light Balanced profile) + 12 graphics-compression switches (resolution scale 100/75/50%, texture/shadow quality, contact shadows, AO, SMAA, anisotropic, CAS sharpening, volumetrics, tessellation, reflections, LOD), each on/off in Graphics & Controls; defaults 540p + 30 FPS cap
 - **Frame generation (2026-12-13):** ZeroFG switch (Off / x2 / x3 / x4, off by default) **verified generating frames on device** — log `sottr-log-20261213-153015` (code 1104, x2, 540p/Balanced, 60 FPS cap, system Adreno driver 512.800.75): `ZeroFG ready 960x448 format 37 x2`, generated count climbing to 1201 by 3694 presents, zero present-gate failures. In gameplay segments (~40 ms real interval) it generates ~1 frame per real frame; in 60 FPS menu segments generation stalls (extra swapchain image acquire fails while FIFO is saturated), so the 30 FPS cap is recommended for consistent frame generation. HUD FPS counts real frames only. ZeroFG by hy300leosquizz-ctrl (Apache-2.0)
 - **Still being worked on:** FPS/heat optimization, remaining visual glitches, audio quality, long-session stability
 

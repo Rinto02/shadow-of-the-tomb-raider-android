@@ -809,13 +809,11 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     fprintf(stderr, "===== launch =====\n[SOTTRZeroFG] SDL_main start SOTTR_ZEROFG=%s\n",
             getenv("SOTTR_ZEROFG") ? getenv("SOTTR_ZEROFG") : "<unset>");
     fflush(stderr);
-    { const char *z = getenv("SOTTR_ZEROFG");
-      if (z && (z[0] == '2' || z[0] == '3' || z[0] == '4')) {
-        /* DXVK info/warn (required-extension misses, device creation)
-         * into runtime.log while framegen is being debugged; errors-only
-         * hid the D3D11 failure reason on 2026-12-13. */
-        setenv("HP_DXVK_LOG", "2", 0);
-      } }
+    /* Release logging is errors-only (v1.0.2): DXVK info/warn was forced
+     * on while ZeroFG was being debugged (2026-12-13) and is now off;
+     * HP_DXVK_LOG defaults to error level, DXVK_LOG_LEVEL=none above,
+     * runtime w64_log drops verbose unless W64_LOG=1. ZeroFG ready /
+     * generated summary lines stay on the error channel. */
     {
         static uint8_t altstack[1 << 16];
         stack_t ss = { .ss_sp = altstack, .ss_size = sizeof altstack };
