@@ -62,9 +62,16 @@ void sottr_apply_gfx_switches(void)
         uint32_t v = (!sw[i].env || gfx_on(sw[i].env)) ? sw[i].on : sw[i].off;
         w64_reg_force(k, sw[i].name, 4 /* REG_DWORD */, &v, 4);
     }
-    w64_log("[gfx] compression switches applied (scale=%d%% tex_low=%d shadow_low=%d ao_off=%d aa_smaa=%d cas=%d)",
+    /* Loud (w64_log_error): logger-off release dropped the w64_log line, so
+     * the 2026-12-13 log could not prove the switches were applied at all.
+     * One line per launch is not a perf cost. */
+    w64_log_error("[gfx] compression switches applied (scale=%d%% tex_low=%d shadow_low=%d contact_off=%d ao_off=%d aa_smaa=%d aniso_tri=%d cas=%d vol_off=%d tess_off=%d ssr_off=%d lod_low=%d)",
             scale, gfx_on("W64_GFX_TEX_LOW"), gfx_on("W64_GFX_SHADOW_LOW"),
-            gfx_on("W64_GFX_AO_OFF"), gfx_on("W64_GFX_AA_SMAA"), gfx_on("W64_GFX_CAS"));
+            gfx_on("W64_GFX_CONTACT_OFF"), gfx_on("W64_GFX_AO_OFF"),
+            gfx_on("W64_GFX_AA_SMAA"), gfx_on("W64_GFX_ANISO_TRI"),
+            gfx_on("W64_GFX_CAS"), gfx_on("W64_GFX_VOL_OFF"),
+            gfx_on("W64_GFX_TESS_OFF"), gfx_on("W64_GFX_SSR_OFF"),
+            gfx_on("W64_GFX_LOD_LOW"));
 }
 
 static void ret_zero_(CPU *c) { RET(0); }

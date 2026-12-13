@@ -89,6 +89,18 @@ struct State {
   bool storage_ext_enabled = false;
   bool float16_enabled = false;
   bool disabled = false;
+  const char* disabled_reason = nullptr;
+  uint64_t presents = 0;
+  uint32_t gate_logged_mask = 0;
+  std::unordered_map<VkDevice, VkPhysicalDevice> device_phys;
+  std::unordered_map<VkDevice, std::vector<uint32_t>> device_queue_families;
+  struct SwapInfo {
+    VkDevice device = VK_NULL_HANDLE;
+    VkFormat format = VK_FORMAT_UNDEFINED;
+    VkExtent2D extent{0, 0};
+    std::vector<VkImage> images;
+  };
+  std::unordered_map<VkSwapchainKHR, SwapInfo> swapchains;
 
   VkSwapchainKHR swapchain = VK_NULL_HANDLE;
   VkFormat format = VK_FORMAT_UNDEFINED;
@@ -126,6 +138,12 @@ struct State {
   int fg_ctx = 0;  // rotating ZeroFG frame context (never reuse in flight)
 };
 State g;
+
+void disable_fg(const char* reason) {
+  if (!g.disabled) ZLOG("ZeroFG disabled: %s", reason);
+  g.disabled = true;
+  g.disabled_reason = reason;
+}
 
 bool is_global_fn(const char* name) {
   return !std::strcmp(name, "vkCreateInstance") ||
@@ -231,7 +249,7 @@ bool make_history() {
   auto create_view = dev_fn<PFN_vkCreateImageView>("vkCreateImageView");
   auto get_mem_props = real_fn<PFN_vkGetPhysicalDeviceMemoryProperties>(
       "vkGetPhysicalDeviceMemoryProperties", g.device_owner);
-  if (!get_mem_props) return false;
+  if (!get_mem_props) { ZLOG("make_history: vkGetPhysicalDeviceMemoryProperties unresolved"); return false; }
   VkPhysicalDeviceMemoryProperties mp{};
   get_mem_props(g.phys, &mp);
   for (int i = 0; i < 2; i++) {
@@ -246,23 +264,28 @@ bool make_history() {
                VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    if (create_img(g.device, &ci, nullptr, &g.hist[i]) != VK_SUCCESS) return false;
+    VkResult hr = create_img(g.device, &ci, nullptr, &g.hist[i]);
+    if (hr != VK_SUCCESS) { ZLOG("make_history: vkCreateImage[%d] failed (%d) format %d %ux%u", i, int(hr), int(g.format), g.extent.width, g.extent.height); return false; }
     VkMemoryRequirements req{};
     get_req(g.device, g.hist[i], &req);
     uint32_t type = UINT32_MAX;
     for (uint32_t t = 0; t < mp.memoryTypeCount; t++)
       if ((req.memoryTypeBits & (1u << t)) &&
           (mp.memoryTypes[t].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) { type = t; break; }
-    if (type == UINT32_MAX) return false;
+    if (type == UINT32_MAX) { ZLOG("make_history: no device-local memory type (bits 0x%x, %u types)", req.memoryTypeBits, mp.memoryTypeCount); return false; }
     VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     ai.allocationSize = req.size; ai.memoryTypeIndex = type;
-    if (alloc(g.device, &ai, nullptr, &g.hist_mem[i]) != VK_SUCCESS) return false;
-    if (bind(g.device, g.hist[i], g.hist_mem[i], 0) != VK_SUCCESS) return false;
+    hr = alloc(g.device, &ai, nullptr, &g.hist_mem[i]);
+    if (hr != VK_SUCCESS) { ZLOG("make_history: vkAllocateMemory[%d] failed (%d)", i, int(hr)); return false; }
+    hr = bind(g.device, g.hist[i], g.hist_mem[i], 0);
+    if (hr != VK_SUCCESS) { ZLOG("make_history: vkBindImageMemory[%d] failed (%d)", i, int(hr)); return false; }
     VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     vi.image = g.hist[i]; vi.viewType = VK_IMAGE_VIEW_TYPE_2D; vi.format = g.format;
     vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    if (create_view(g.device, &vi, nullptr, &g.hist_view[i]) != VK_SUCCESS) return false;
+    hr = create_view(g.device, &vi, nullptr, &g.hist_view[i]);
+    if (hr != VK_SUCCESS) { ZLOG("make_history: vkCreateImageView[%d] failed (%d)", i, int(hr)); return false; }
   }
+  ZLOG("history images ready %ux%u format %d", g.extent.width, g.extent.height, int(g.format));
   return true;
 }
 
@@ -285,7 +308,7 @@ bool ensure_fg() {
       g.fg_extent.height == g.extent.height && g.fg_format == g.format)
     return true;
   if (!g.fg) {
-    if (g.fg_tried && !g.fg) return false;
+    if (g.fg_tried && !g.fg) { ZLOG("ensure_fg: create already failed this session"); return false; }
     g.fg_tried = true;
     for (auto backend : {zerofg::Backend::kAuto, zerofg::Backend::kCompat}) {
       VkInstance owner = instance_live(g.device_owner) ? g.device_owner
@@ -341,27 +364,51 @@ bool ensure_fg() {
 
 bool ensure_cmds(VkQueue queue) {
   auto it = g.queue_family.find(queue);
-  if (it == g.queue_family.end()) return false;
+  if (it == g.queue_family.end()) {
+    // DXVK may obtain the present queue through a path we did not interpose
+    // (2026-12-13 141238 log: device+swapchain captured, then silence — the
+    // present gate failed before ensure_fg, and this was a silent return).
+    // Fall back to the first queue family DXVK created the device with
+    // (graphics/present family; family 0 on Adreno) instead of never
+    // generating a frame, and say so loudly.
+    auto fit = g.device_queue_families.find(g.device);
+    if (fit == g.device_queue_families.end() || fit->second.empty()) {
+      ZLOG("ensure_cmds: present queue %p not registered and no device queue families recorded",
+           (void*)queue);
+      return false;
+    }
+    uint32_t fam = fit->second[0];
+    ZLOG("ensure_cmds: present queue %p not registered; assuming device queue family %u",
+         (void*)queue, fam);
+    g.queue_family[queue] = fam;
+    it = g.queue_family.find(queue);
+  }
   if (g.pool && g.pool_family == it->second) return true;
-  if (g.pool) return false;  // queue family changed: fail open
+  if (g.pool) {
+    ZLOG("ensure_cmds: queue family %u != pool family %u; failing open",
+         it->second, g.pool_family);
+    return false;
+  }
   VkCommandPoolCreateInfo ci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
   ci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
   ci.queueFamilyIndex = it->second;
-  if (dev_fn<PFN_vkCreateCommandPool>("vkCreateCommandPool")(
-          g.device, &ci, nullptr, &g.pool) != VK_SUCCESS)
-    return false;
+  VkResult r = dev_fn<PFN_vkCreateCommandPool>("vkCreateCommandPool")(
+      g.device, &ci, nullptr, &g.pool);
+  if (r != VK_SUCCESS) { ZLOG("ensure_cmds: vkCreateCommandPool failed (%d)", int(r)); return false; }
   g.pool_family = it->second;
   VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
   ai.commandPool = g.pool; ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
   ai.commandBufferCount = State::kCmds;
-  if (dev_fn<PFN_vkAllocateCommandBuffers>("vkAllocateCommandBuffers")(
-          g.device, &ai, g.cmds) != VK_SUCCESS)
-    return false;
+  r = dev_fn<PFN_vkAllocateCommandBuffers>("vkAllocateCommandBuffers")(
+      g.device, &ai, g.cmds);
+  if (r != VK_SUCCESS) { ZLOG("ensure_cmds: vkAllocateCommandBuffers failed (%d)", int(r)); return false; }
   VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
   fi.flags = VK_FENCE_CREATE_SIGNALED_BIT;
-  for (int i = 0; i < State::kCmds; i++)
-    if (dev_fn<PFN_vkCreateFence>("vkCreateFence")(g.device, &fi, nullptr, &g.fences[i]) != VK_SUCCESS)
-      return false;
+  for (int i = 0; i < State::kCmds; i++) {
+    r = dev_fn<PFN_vkCreateFence>("vkCreateFence")(g.device, &fi, nullptr, &g.fences[i]);
+    if (r != VK_SUCCESS) { ZLOG("ensure_cmds: vkCreateFence[%d] failed (%d)", i, int(r)); return false; }
+  }
+  ZLOG("command pool ready family %u", g.pool_family);
   return true;
 }
 
@@ -390,7 +437,7 @@ VkResult VKAPI_CALL wrap_CreateInstance(const VkInstanceCreateInfo* ci,
   auto create = real_fn<PFN_vkCreateInstance>("vkCreateInstance");
   if (!create) {
     ZLOG("vkCreateInstance unresolved; ZeroFG off");
-    g.disabled = true;
+    disable_fg("vkCreateInstance unresolved");
     return VK_ERROR_INITIALIZATION_FAILED;
   }
   VkInstanceCreateInfo copy = *ci;
@@ -403,7 +450,7 @@ VkResult VKAPI_CALL wrap_CreateInstance(const VkInstanceCreateInfo* ci,
        VK_API_VERSION_MAJOR(inst_ver), VK_API_VERSION_MINOR(inst_ver));
   if (inst_ver < VK_API_VERSION_1_3) {
     ZLOG("loader < Vulkan 1.3; ZeroFG off, DXVK original instance");
-    g.disabled = true;
+    disable_fg("loader < Vulkan 1.3");
   } else if (ci->pApplicationInfo &&
       ci->pApplicationInfo->apiVersion < VK_API_VERSION_1_3) {
     app = *ci->pApplicationInfo;
@@ -422,7 +469,7 @@ VkResult VKAPI_CALL wrap_CreateInstance(const VkInstanceCreateInfo* ci,
   if (r != VK_SUCCESS && bumped) {
     ZLOG("Vulkan 1.3 instance refused (%d); retrying DXVK original, ZeroFG off",
          int(r));
-    g.disabled = true;
+    disable_fg("Vulkan 1.3 instance refused");
     r = create(ci, alloc, out);
     bumped = false;
   }
@@ -485,7 +532,7 @@ VkResult VKAPI_CALL wrap_CreateDevice(VkPhysicalDevice phys, const VkDeviceCreat
     ZLOG("vkCreateDevice unresolved (owner_live %d, %zu live instances, captured %d); ZeroFG off",
          int(instance_live(owner)), g.instance_api.size(),
          int(g.captured.count("vkCreateDevice")));
-    g.disabled = true;
+    disable_fg("vkCreateDevice unresolved");
     return VK_ERROR_INITIALIZATION_FAILED;
   }
   VkDeviceCreateInfo copy = *ci;
@@ -640,12 +687,16 @@ VkResult VKAPI_CALL wrap_CreateDevice(VkPhysicalDevice phys, const VkDeviceCreat
     ZLOG("augmented vkCreateDevice failed (%d, appended_sync2 %d); retrying original, ZeroFG off",
          int(r), int(appended_sync2));
     g.sync2_enabled = g.storage_ext_enabled = g.float16_enabled = false;
-    g.disabled = true;
+    disable_fg("augmented vkCreateDevice failed");
     r = create(phys, ci, alloc, out);
   }
   if (r == VK_SUCCESS && out && *out) {
     g.phys = phys; g.device = *out;
     g.device_instance[*out] = owner;
+    g.device_phys[*out] = phys;
+    g.device_queue_families[*out].clear();
+    for (uint32_t i = 0; i < ci->queueCreateInfoCount; i++)
+      g.device_queue_families[*out].push_back(ci->pQueueCreateInfos[i].queueFamilyIndex);
     g.device_owner = owner;
     if (instance_live(owner)) {
       g.instance = owner;
@@ -654,7 +705,7 @@ VkResult VKAPI_CALL wrap_CreateDevice(VkPhysicalDevice phys, const VkDeviceCreat
     // A probe device failing augmented creation must not disable ZeroFG
     // for the real device created afterwards (and vice versa the retry
     // path above already set disabled for a non-augmented device).
-    if (augmented_ok && g.api_version >= VK_API_VERSION_1_3) g.disabled = false;
+    if (augmented_ok && g.api_version >= VK_API_VERSION_1_3) { g.disabled = false; g.disabled_reason = nullptr; }
     ZLOG("device captured api %u.%u sync2 %d storageExt %d f16 %d owner_live %d (%zu live instances)",
          VK_API_VERSION_MAJOR(g.api_version), VK_API_VERSION_MINOR(g.api_version),
          g.sync2_enabled, g.storage_ext_enabled, g.float16_enabled,
@@ -669,13 +720,21 @@ void VKAPI_CALL wrap_GetDeviceQueue(VkDevice dev, uint32_t family, uint32_t inde
   auto fn = dev_fn_for<PFN_vkGetDeviceQueue>(dev, "vkGetDeviceQueue");
   if (!fn) { if (out) *out = VK_NULL_HANDLE; return; }
   fn(dev, family, index, out);
-  if (out && *out) g.queue_family[*out] = family;
+  if (out && *out) {
+    if (!g.queue_family.count(*out))
+      ZLOG("vkGetDeviceQueue: queue %p family %u index %u", (void*)*out, family, index);
+    g.queue_family[*out] = family;
+  }
 }
 void VKAPI_CALL wrap_GetDeviceQueue2(VkDevice dev, const VkDeviceQueueInfo2* info, VkQueue* out) {
   auto fn = dev_fn_for<PFN_vkGetDeviceQueue2>(dev, "vkGetDeviceQueue2");
   if (!fn) { if (out) *out = VK_NULL_HANDLE; return; }
   fn(dev, info, out);
-  if (out && *out && info) g.queue_family[*out] = info->queueFamilyIndex;
+  if (out && *out && info) {
+    if (!g.queue_family.count(*out))
+      ZLOG("vkGetDeviceQueue2: queue %p family %u", (void*)*out, info->queueFamilyIndex);
+    g.queue_family[*out] = info->queueFamilyIndex;
+  }
 }
 
 VkResult VKAPI_CALL wrap_CreateSwapchainKHR(VkDevice dev, const VkSwapchainCreateInfoKHR* ci,
@@ -688,11 +747,11 @@ VkResult VKAPI_CALL wrap_CreateSwapchainKHR(VkDevice dev, const VkSwapchainCreat
   uint32_t want = uint32_t(multiplier()) + 3;
   if (copy.minImageCount < want) copy.minImageCount = want;
   auto create_sc = dev_fn_for<PFN_vkCreateSwapchainKHR>(dev, "vkCreateSwapchainKHR");
-  if (!create_sc) { g.disabled = true; return VK_ERROR_INITIALIZATION_FAILED; }
+  if (!create_sc) { disable_fg("vkCreateSwapchainKHR unresolved"); return VK_ERROR_INITIALIZATION_FAILED; }
   VkResult r = create_sc(dev, &copy, alloc, out);
   if (r != VK_SUCCESS) {
     ZLOG("augmented swapchain failed (%d); retrying original, ZeroFG off", int(r));
-    g.disabled = true;
+    disable_fg("augmented swapchain failed");
     return create_sc(dev, ci, alloc, out);
   }
   std::lock_guard<std::mutex> lk(g.mu);
@@ -703,6 +762,7 @@ VkResult VKAPI_CALL wrap_CreateSwapchainKHR(VkDevice dev, const VkSwapchainCreat
     g.hist_mem[0] = g.hist_mem[1] = VK_NULL_HANDLE;
     g.hist_view[0] = g.hist_view[1] = VK_NULL_HANDLE;
     g.device = dev;
+    if (auto pit = g.device_phys.find(dev); pit != g.device_phys.end()) g.phys = pit->second;
     if (auto it = g.device_instance.find(dev); it != g.device_instance.end()) {
       g.device_owner = it->second;
       if (instance_live(it->second)) g.instance = it->second;
@@ -713,6 +773,7 @@ VkResult VKAPI_CALL wrap_CreateSwapchainKHR(VkDevice dev, const VkSwapchainCreat
   g.swapchain = *out;
   g.format = ci->imageFormat;
   g.extent = ci->imageExtent;
+  g.swapchains[*out] = State::SwapInfo{dev, ci->imageFormat, ci->imageExtent, {}};
   g.images.clear(); g.views.clear();
   g.hist_valid = false;
   ZLOG("swapchain %ux%u format %d images>=%u FIFO", g.extent.width, g.extent.height,
@@ -731,6 +792,7 @@ void VKAPI_CALL wrap_DestroySwapchainKHR(VkDevice dev, VkSwapchainKHR sc,
       g.swapchain = VK_NULL_HANDLE;
       g.hist_valid = false;
     }
+    g.swapchains.erase(sc);
   }
   if (auto fn = dev_fn_for<PFN_vkDestroySwapchainKHR>(dev, "vkDestroySwapchainKHR"))
     fn(dev, sc, alloc);
@@ -755,6 +817,7 @@ VkResult VKAPI_CALL wrap_GetSwapchainImagesKHR(VkDevice dev, VkSwapchainKHR sc,
       vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
       cv(dev, &vi, nullptr, &g.views[i]);
     }
+    if (auto sit = g.swapchains.find(sc); sit != g.swapchains.end()) sit->second.images = g.images;
     ZLOG("swapchain images: %u", *count);
   }
   return r;
@@ -772,11 +835,86 @@ VkResult VKAPI_CALL wrap_QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* 
   }
   g.last_present = now;
 
-  if (g.disabled || !pi || pi->swapchainCount != 1 ||
-      pi->pSwapchains[0] != g.swapchain || g.images.empty() ||
-      pi->pImageIndices[0] >= g.images.size() || !ensure_cmds(queue) ||
-      !make_history() || !ensure_fg()) {
+  g.presents++;
+  if (g.presents == 1)
+    ZLOG("first present: queue %p swapchain %p tracked %p images %zu disabled %d (%s)",
+         (void*)queue, pi && pi->swapchainCount ? (void*)pi->pSwapchains[0] : nullptr,
+         (void*)g.swapchain, g.images.size(), int(g.disabled),
+         g.disabled_reason ? g.disabled_reason : "-");
+  // DXVK creates a second device/swapchain mid-boot (2026-12-13 logs show
+  // two swapchains, second "on different device; adopting"). If presents
+  // arrive on a known swapchain that is not the tracked one, adopt it
+  // instead of silently failing open forever.
+  if (pi && pi->swapchainCount == 1 && pi->pSwapchains[0] != g.swapchain) {
+    auto sit = g.swapchains.find(pi->pSwapchains[0]);
+    if (sit != g.swapchains.end() && !sit->second.images.empty()) {
+      ZLOG("present on untracked swapchain %p; adopting (device %p, %zu images)",
+           (void*)pi->pSwapchains[0], (void*)sit->second.device,
+           sit->second.images.size());
+      bool dev_changed = sit->second.device != g.device;
+      auto dv = dev_fn<PFN_vkDestroyImageView>("vkDestroyImageView");
+      for (auto v : g.views) if (v && dv && !dev_changed) dv(g.device, v, nullptr);
+      g.views.clear();
+      if (dev_changed) {
+        g.hist[0] = g.hist[1] = VK_NULL_HANDLE;
+        g.hist_mem[0] = g.hist_mem[1] = VK_NULL_HANDLE;
+        g.hist_view[0] = g.hist_view[1] = VK_NULL_HANDLE;
+        g.fg.reset(); g.fg_tried = false;
+        g.pool = VK_NULL_HANDLE; g.pool_family = UINT32_MAX;
+        std::memset(g.cmds, 0, sizeof g.cmds);
+        std::memset(g.fences, 0, sizeof g.fences);
+        g.device = sit->second.device;
+        if (auto pit = g.device_phys.find(g.device); pit != g.device_phys.end())
+          g.phys = pit->second;
+        if (auto oit = g.device_instance.find(g.device);
+            oit != g.device_instance.end()) {
+          g.device_owner = oit->second;
+          if (instance_live(oit->second)) g.instance = oit->second;
+        }
+      } else {
+        destroy_history();
+      }
+      g.swapchain = pi->pSwapchains[0];
+      g.format = sit->second.format;
+      g.extent = sit->second.extent;
+      g.images = sit->second.images;
+      g.views.assign(g.images.size(), VK_NULL_HANDLE);
+      auto cv = dev_fn<PFN_vkCreateImageView>("vkCreateImageView");
+      for (size_t i = 0; cv && i < g.images.size(); i++) {
+        VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vi.image = g.images[i]; vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vi.format = g.format;
+        vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        cv(g.device, &vi, nullptr, &g.views[i]);
+      }
+      g.hist_valid = false;
+    }
+  }
+  // Loud gate: every reason logs once, plus a summary every 300 presents.
+  // The 2026-12-13 141238 log (x3, FIFO swapchain, no ready/generated)
+  // proved this gate failed silently before ensure_fg; never again.
+  const char* gate = nullptr;
+  int gate_bit = 0;
+  if (g.disabled) { gate = g.disabled_reason ? g.disabled_reason : "disabled"; gate_bit = 1; }
+  else if (!pi || pi->swapchainCount != 1) { gate = "present swapchainCount != 1"; gate_bit = 2; }
+  else if (pi->pSwapchains[0] != g.swapchain) { gate = "present swapchain != tracked swapchain"; gate_bit = 4; }
+  else if (g.images.empty()) { gate = "no swapchain images tracked"; gate_bit = 8; }
+  else if (pi->pImageIndices[0] >= g.images.size()) { gate = "present image index out of range"; gate_bit = 16; }
+  else if (!ensure_cmds(queue)) { gate = "ensure_cmds failed"; gate_bit = 32; }
+  else if (!make_history()) { gate = "make_history failed"; gate_bit = 64; }
+  else if (!ensure_fg()) { gate = "ensure_fg failed"; gate_bit = 128; }
+  if (gate) {
     if (!g.disabled) g.skipped++;
+    if (!(g.gate_logged_mask & uint32_t(gate_bit))) {
+      g.gate_logged_mask |= uint32_t(gate_bit);
+      ZLOG("present gate: %s (presents %llu generated %llu skipped %llu) — frame generation NOT running",
+           gate, (unsigned long long)g.presents,
+           (unsigned long long)g.generated, (unsigned long long)g.skipped);
+    }
+    if (g.presents % 300 == 0)
+      ZLOG("present summary: presents %llu generated %llu skipped %llu gate %s",
+           (unsigned long long)g.presents, (unsigned long long)g.generated,
+           (unsigned long long)g.skipped, gate);
     return real_present(queue, pi);
   }
   const int mult = multiplier();
@@ -877,7 +1015,7 @@ VkResult VKAPI_CALL wrap_QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* 
       if (st != zerofg::Status::kSuccess) {
         ZLOG("ZeroFG Interpolate failed (%d); disabling for session", int(st));
         gen_ok = false;
-        g.disabled = true;
+        disable_fg("ZeroFG Interpolate failed");
         break;
       }
     }
@@ -921,7 +1059,7 @@ VkResult VKAPI_CALL wrap_QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* 
   g.hist_valid = true;
   if (sr != VK_SUCCESS) {
     ZLOG("ZeroFG submit failed (%d); disabling", int(sr));
-    g.disabled = true;
+    disable_fg("ZeroFG submit failed");
     for (size_t i = 0; i < extra_idx.size(); i++)
       present_one(queue, extra_idx[i], extra_acquire_sems[i]);
     VkPresentInfoKHR rp = *pi;
@@ -944,10 +1082,10 @@ VkResult VKAPI_CALL wrap_QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* 
   rp.waitSemaphoreCount = 1;
   rp.pWaitSemaphores = &signals.back();
   VkResult r = real_present(queue, &rp);
-  if (g.generated && (g.generated % 300) < uint64_t(mult))
-    ZLOG("ZeroFG x%d generated %llu skipped %llu interval %.1fms", mult,
-         (unsigned long long)g.generated, (unsigned long long)g.skipped,
-         g.interval_ema_ms);
+  if (g.presents % 300 == 0 || (g.generated && (g.generated % 300) < uint64_t(mult)))
+    ZLOG("ZeroFG x%d presents %llu generated %llu skipped %llu interval %.1fms", mult,
+         (unsigned long long)g.presents, (unsigned long long)g.generated,
+         (unsigned long long)g.skipped, g.interval_ema_ms);
   return r;
 }
 
@@ -973,6 +1111,8 @@ void VKAPI_CALL wrap_DestroyDevice(VkDevice dev, const VkAllocationCallbacks* al
       g.hist_valid = false; g.fg_tried = false;
     }
     g.device_instance.erase(dev);
+    g.device_phys.erase(dev);
+    g.device_queue_families.erase(dev);
   }
   if (fn) fn(dev, alloc);
   else ZLOG("vkDestroyDevice unresolved; device leaked");
@@ -1119,6 +1259,9 @@ extern "C" void sottr_zerofg_reset() {
   std::lock_guard<std::mutex> lk(g.mu);
   g_multiplier = -1;
   g.disabled = false;
+  g.disabled_reason = nullptr;
+  g.presents = 0;
+  g.gate_logged_mask = 0;
   ZLOG("reset at SDL_main, multiplier=%d", multiplier());
 }
 #else

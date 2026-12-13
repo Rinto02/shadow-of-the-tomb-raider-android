@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased — ZeroFG present-gate loud logging + graphics-switch proof (2026-12-13)
+
+- **Device log `sottr-log-20261213-141238`:** code 1103, header `zerofg=3 fps=60` 540p/Balanced, final launch on system Adreno driver (512.800.75, Vulkan 1.3.284), user reports no improvement felt. Verdict: **ZeroFG is NOT generating frames** — across all appended x2/x3 launches there are zero `ZeroFG create:` / `ZeroFG ready` / `generated` lines, while hook, 1.1→1.3 bump, `device captured ... sync2 1 storageExt 1 owner_live 1` and augmented FIFO swapchain (960x448, 6 images at x3) all ran. The present gate therefore failed silently before `ensure_fg` (disabled / swapchain mismatch / no images / `ensure_cmds` unknown queue / `make_history`), and FIFO + the graphics-compression switches are what smoothed the game. Rejected: ZeroFG Create failure (never reached, would log), crash (none), stale build (code 1103 markers present).
+- **Fix bundle:** present gate split into named reasons, each logged once (`present gate: ... frame generation NOT running`) plus `first present` line and a summary every 300 presents (presents/generated/skipped/gate); `disable_fg(reason)` everywhere; `ensure_cmds`/`make_history` failures log the exact call + VkResult; present queue not registered now falls back to the first queue family recorded at `vkCreateDevice` (graphics/present family) instead of failing forever; every swapchain is tracked and a present on a known untracked swapchain adopts it (DXVK creates a second device/swapchain mid-boot); adopting a swapchain device now also adopts its physical device. Graphics-compression applied line is now `w64_log_error` with all 12 switches (logger-off dropped it before, so logs could not prove the switches ran). README frame-generation claim corrected from "reported working" to not-yet-generating.
+- **Retest:** Turnip v27 (not system driver), 540p, render scale 75%, ZeroFG **x2**, **30 FPS cap** (this log was x3/60), same area vs Off. Expect `first present`, then `ZeroFG create:` → `ZeroFG ready 960x448 format 37 x2` → present summary with generated climbing; or one `present gate: <reason>` line naming the blocker. HUD FPS counts real frames only.
+
+
 All entries below are for **Shadow of the Tomb Raider** on Android. (This project was forked from an earlier MIT-licensed Android recompilation runtime; that project's changelog and benchmarks described a different game, did not apply here, and have been removed.)
 
 ## Unreleased — ZeroFG x2 reported working on device (2026-12-13)
