@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
@@ -36,7 +37,15 @@
 
 namespace {
 
-#define ZLOG(...) __android_log_print(ANDROID_LOG_INFO, "SOTTRZeroFG", __VA_ARGS__)
+// Log to logcat AND stderr: the exported diagnostic log captures stderr.log
+// but its logcat tail is evicted by MIUI input spam, which hid every
+// SOTTRZeroFG line in the 2026-12-13 device log.
+#define ZLOG(...) do { \
+    __android_log_print(ANDROID_LOG_INFO, "SOTTRZeroFG", __VA_ARGS__); \
+    std::fprintf(stderr, "[SOTTRZeroFG] " __VA_ARGS__); \
+    std::fprintf(stderr, "\n"); \
+    std::fflush(stderr); \
+  } while (0)
 
 int multiplier() {
   static int m = -1;
@@ -100,7 +109,14 @@ struct State {
 State g;
 
 template <typename T> T real_fn(const char* name) {
-  return reinterpret_cast<T>(g.real_gipa(g.instance, name));
+  if (!g.real_gipa) return nullptr;
+  auto f = g.real_gipa(g.instance, name);
+  // Global entry points (vkCreateInstance, vkEnumerateInstanceVersion, ...)
+  // must also resolve with a NULL instance; a stale/destroyed cached
+  // instance can make the driver return NULL for them, and calling through
+  // that NULL is a host crash at pc=0 (2026-12-13 device log).
+  if (!f && g.instance) f = g.real_gipa(VK_NULL_HANDLE, name);
+  return reinterpret_cast<T>(f);
 }
 template <typename T> T dev_fn(const char* name) {
   if (g.real_gdpa && g.device)
@@ -209,8 +225,9 @@ bool ensure_fg() {
       // until its last submission completed (ZeroFG INTEGRATION.md sec. 4)
       // Effective version = min(instance apiVersion, device apiVersion).
       VkPhysicalDeviceProperties props{};
-      real_fn<PFN_vkGetPhysicalDeviceProperties>(
-          "vkGetPhysicalDeviceProperties")(g.phys, &props);
+      if (auto get_props = real_fn<PFN_vkGetPhysicalDeviceProperties>(
+              "vkGetPhysicalDeviceProperties"))
+        get_props(g.phys, &props);
       info.capabilities.effective_api_version =
           std::min(g.api_version, props.apiVersion);
       info.capabilities.synchronization2_enabled = g.sync2_enabled;
@@ -267,7 +284,8 @@ VkResult present_one(VkQueue queue, uint32_t image_index, VkSemaphore wait) {
   pi.swapchainCount = 1;
   pi.pSwapchains = &g.swapchain;
   pi.pImageIndices = &image_index;
-  return dev_fn<PFN_vkQueuePresentKHR>("vkQueuePresentKHR")(queue, &pi);
+  auto fn = dev_fn<PFN_vkQueuePresentKHR>("vkQueuePresentKHR");
+  return fn ? fn(queue, &pi) : VK_ERROR_INITIALIZATION_FAILED;
 }
 
 // ---- interposed entry points -------------------------------------------------
@@ -281,6 +299,12 @@ VkResult VKAPI_CALL wrap_CreateInstance(const VkInstanceCreateInfo* ci,
   // when ZeroFG is on: bump the requested version to 1.3 (the device still
   // decides support; Adreno 825/Turnip is 1.3+), fail open to DXVK's
   // original create info if the driver refuses.
+  auto create = real_fn<PFN_vkCreateInstance>("vkCreateInstance");
+  if (!create) {
+    ZLOG("vkCreateInstance unresolved; ZeroFG off");
+    g.disabled = true;
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
   VkInstanceCreateInfo copy = *ci;
   VkApplicationInfo app{};
   bool bumped = false;
@@ -291,107 +315,205 @@ VkResult VKAPI_CALL wrap_CreateInstance(const VkInstanceCreateInfo* ci,
     copy.pApplicationInfo = &app;
     bumped = true;
   }
-  VkResult r = real_fn<PFN_vkCreateInstance>("vkCreateInstance")(
-      bumped ? &copy : ci, alloc, out);
+  VkResult r = create(bumped ? &copy : ci, alloc, out);
   if (r != VK_SUCCESS && bumped) {
     ZLOG("Vulkan 1.3 instance refused (%d); retrying DXVK original, ZeroFG off",
          int(r));
     g.disabled = true;
-    r = real_fn<PFN_vkCreateInstance>("vkCreateInstance")(ci, alloc, out);
+    r = create(ci, alloc, out);
     bumped = false;
   }
   if (r == VK_SUCCESS && out && *out) {
     g.instance = *out;
+    g.real_gdpa = nullptr;  // re-resolve against the new instance
     if (ci && ci->pApplicationInfo)
       g.api_version = bumped ? VK_API_VERSION_1_3
                              : ci->pApplicationInfo->apiVersion;
+    ZLOG("instance created api %u.%u%s",
+         VK_API_VERSION_MAJOR(g.api_version),
+         VK_API_VERSION_MINOR(g.api_version), bumped ? " (bumped)" : "");
+  } else {
+    ZLOG("vkCreateInstance failed (%d)", int(r));
   }
   return r;
+}
+
+bool device_extension_available(VkPhysicalDevice phys, const char* want) {
+  auto enumerate = real_fn<PFN_vkEnumerateDeviceExtensionProperties>(
+      "vkEnumerateDeviceExtensionProperties");
+  if (!enumerate) return false;
+  uint32_t count = 0;
+  if (enumerate(phys, nullptr, &count, nullptr) != VK_SUCCESS || !count)
+    return false;
+  std::vector<VkExtensionProperties> props(count);
+  if (enumerate(phys, nullptr, &count, props.data()) != VK_SUCCESS)
+    return false;
+  for (uint32_t i = 0; i < count; i++)
+    if (!std::strcmp(props[i].extensionName, want)) return true;
+  return false;
 }
 
 VkResult VKAPI_CALL wrap_CreateDevice(VkPhysicalDevice phys, const VkDeviceCreateInfo* ci,
                                       const VkAllocationCallbacks* alloc, VkDevice* out) {
   // ZeroFG needs synchronization2 + shaderStorageImageExtendedFormats enabled
-  // on DXVK's device. Enable them (only when supported) in a copy of the
-  // create info; everything else is DXVK's, untouched.
+  // on DXVK's device. Enable them (only when supported) without breaking
+  // DXVK's own feature chain.
+  //
+  // Do NOT append VkPhysicalDeviceVulkan12/13Features core structs here:
+  // DXVK 1.9 enables the same functionality through the extension structs
+  // (timeline semaphore, synchronization2 KHR, float16/int8, ...), and the
+  // Vulkan spec forbids a core feature struct and its extension equivalents
+  // in the same VkDeviceCreateInfo pNext chain. The 2026-12-13 device log
+  // crashed inside D3D11CreateDevice (host pc=0) with that chain on the
+  // custom DD-Turnip driver; fail-open retry cannot help if the driver
+  // crashes instead of returning an error. Use the extension form instead:
+  // set the field in DXVK's existing struct when present, otherwise append
+  // VkPhysicalDeviceSynchronization2FeaturesKHR + enable its extension.
+  auto create = real_fn<PFN_vkCreateDevice>("vkCreateDevice");
+  if (!create) {
+    ZLOG("vkCreateDevice unresolved; ZeroFG off");
+    g.disabled = true;
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
   VkDeviceCreateInfo copy = *ci;
-  VkPhysicalDeviceFeatures supported{};
-  real_fn<PFN_vkGetPhysicalDeviceFeatures>("vkGetPhysicalDeviceFeatures")(phys, &supported);
-  VkPhysicalDeviceFeatures feats{};
-  if (ci->pEnabledFeatures) feats = *ci->pEnabledFeatures;
-  if (supported.shaderStorageImageExtendedFormats) {
-    feats.shaderStorageImageExtendedFormats = VK_TRUE;
-    g.storage_ext_enabled = true;
-  }
-  copy.pEnabledFeatures = ci->pEnabledFeatures ? &feats : nullptr;
 
-  // Find / append Vulkan 1.2 + 1.3 feature structs in the pNext chain.
-  VkPhysicalDeviceVulkan12Features f12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
-  VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
-  bool have12 = false, have13 = false;
-  for (auto* p = static_cast<const VkBaseInStructure*>(ci->pNext); p; p = p->pNext) {
-    if (p->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES) have12 = true;
-    if (p->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES) have13 = true;
-  }
   // Query support before claiming anything enabled.
+  VkPhysicalDeviceFeatures supported{};
+  if (auto get_feats = real_fn<PFN_vkGetPhysicalDeviceFeatures>(
+          "vkGetPhysicalDeviceFeatures"))
+    get_feats(phys, &supported);
   VkPhysicalDeviceVulkan12Features sup12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
   VkPhysicalDeviceVulkan13Features sup13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
   VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
   sup12.pNext = &sup13; f2.pNext = &sup12;
   if (auto get2 = real_fn<PFN_vkGetPhysicalDeviceFeatures2>("vkGetPhysicalDeviceFeatures2"))
     get2(phys, &f2);
-  std::vector<const void*> chain;
-  // Rebuild chain as mutable copies is unsafe for unknown structs; instead
-  // walk DXVK's chain and set fields in place (DXVK owns it, call-scoped).
+
+  // Walk DXVK's chain (call-scoped, DXVK-owned): set fields in place in
+  // whichever form DXVK already uses.
+  bool have_sync2_struct = false, have_f16_struct = false;
+  bool have_features2 = false;
   for (auto* p = const_cast<VkBaseOutStructure*>(
            static_cast<const VkBaseOutStructure*>(ci->pNext)); p; p = p->pNext) {
-    if (p->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES &&
-        sup13.synchronization2) {
-      reinterpret_cast<VkPhysicalDeviceVulkan13Features*>(p)->synchronization2 = VK_TRUE;
-      g.sync2_enabled = true;
-    }
-    if (p->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES &&
-        sup12.shaderFloat16) {
-      reinterpret_cast<VkPhysicalDeviceVulkan12Features*>(p)->shaderFloat16 = VK_TRUE;
-      g.float16_enabled = true;
+    switch (p->sType) {
+      case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2: {
+        have_features2 = true;
+        if (supported.shaderStorageImageExtendedFormats) {
+          reinterpret_cast<VkPhysicalDeviceFeatures2*>(p)
+              ->features.shaderStorageImageExtendedFormats = VK_TRUE;
+          g.storage_ext_enabled = true;
+        }
+        break;
+      }
+      case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES:
+        have_sync2_struct = true;
+        if (sup13.synchronization2) {
+          reinterpret_cast<VkPhysicalDeviceVulkan13Features*>(p)->synchronization2 = VK_TRUE;
+          g.sync2_enabled = true;
+        }
+        break;
+      case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR:
+        have_sync2_struct = true;
+        if (sup13.synchronization2) {
+          reinterpret_cast<VkPhysicalDeviceSynchronization2FeaturesKHR*>(p)
+              ->synchronization2 = VK_TRUE;
+          g.sync2_enabled = true;
+        }
+        break;
+      case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES:
+        have_f16_struct = true;
+        if (sup12.shaderFloat16) {
+          reinterpret_cast<VkPhysicalDeviceVulkan12Features*>(p)->shaderFloat16 = VK_TRUE;
+          g.float16_enabled = true;
+        }
+        break;
+      case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES:
+        have_f16_struct = true;
+        if (sup12.shaderFloat16) {
+          reinterpret_cast<VkPhysicalDeviceShaderFloat16Int8Features*>(p)
+              ->shaderFloat16 = VK_TRUE;
+          g.float16_enabled = true;
+        }
+        break;
+      default:
+        break;
     }
   }
-  // DXVK 1.9's chain has no Vulkan12/13 feature structs, so append ours
-  // (instance was bumped to 1.3 above; only claim what support query says).
-  void* chain_head = const_cast<void*>(ci->pNext);
-  if (!have12 && sup12.shaderFloat16) {
-    f12.shaderFloat16 = VK_TRUE;
-    f12.pNext = chain_head;
-    chain_head = &f12;
-    g.float16_enabled = true;
+  // shaderStorageImageExtendedFormats via pEnabledFeatures only when DXVK
+  // is not using a Features2 struct (the two are mutually exclusive).
+  VkPhysicalDeviceFeatures feats{};
+  if (!have_features2 && ci->pEnabledFeatures) {
+    feats = *ci->pEnabledFeatures;
+    if (supported.shaderStorageImageExtendedFormats) {
+      feats.shaderStorageImageExtendedFormats = VK_TRUE;
+      g.storage_ext_enabled = true;
+    }
+    copy.pEnabledFeatures = &feats;
   }
-  if (!have13 && sup13.synchronization2) {
-    f13.synchronization2 = VK_TRUE;
-    f13.pNext = chain_head;
-    chain_head = &f13;
+
+  // No synchronization2 struct in DXVK's chain: append the KHR extension
+  // struct and enable the extension, if the driver advertises both the
+  // feature and the extension. Otherwise leave sync2 off: ZeroFG Create
+  // fails open and the game runs normally.
+  VkPhysicalDeviceSynchronization2FeaturesKHR sync2_khr{
+      VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR};
+  std::vector<const char*> extensions;
+  bool appended_sync2 = false;
+  if (!have_sync2_struct && sup13.synchronization2 &&
+      device_extension_available(phys, VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME)) {
+    bool already_enabled = false;
+    for (uint32_t i = 0; i < ci->enabledExtensionCount; i++) {
+      extensions.push_back(ci->ppEnabledExtensionNames[i]);
+      if (!std::strcmp(ci->ppEnabledExtensionNames[i],
+                       VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME))
+        already_enabled = true;
+    }
+    if (!already_enabled)
+      extensions.push_back(VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME);
+    copy.enabledExtensionCount = uint32_t(extensions.size());
+    copy.ppEnabledExtensionNames = extensions.data();
+    sync2_khr.synchronization2 = VK_TRUE;
+    sync2_khr.pNext = const_cast<void*>(ci->pNext);
+    copy.pNext = &sync2_khr;
+    appended_sync2 = true;
     g.sync2_enabled = true;
   }
-  copy.pNext = chain_head;
-  VkResult r = real_fn<PFN_vkCreateDevice>("vkCreateDevice")(phys, &copy, alloc, out);
+  if (!g.sync2_enabled)
+    ZLOG("synchronization2 not enabled (supported %d, struct %d); ZeroFG will fail open",
+         int(sup13.synchronization2), int(have_sync2_struct));
+  // shaderFloat16 is optional for ZeroFG: only enable it in a struct DXVK
+  // already carries (handled above), never append a conflicting one.
+  (void)have_f16_struct;
+
+  VkResult r = create(phys, &copy, alloc, out);
   if (r != VK_SUCCESS) {  // fail open: DXVK's original create info
+    ZLOG("augmented vkCreateDevice failed (%d, appended_sync2 %d); retrying original, ZeroFG off",
+         int(r), int(appended_sync2));
     g.sync2_enabled = g.storage_ext_enabled = g.float16_enabled = false;
-    r = real_fn<PFN_vkCreateDevice>("vkCreateDevice")(phys, ci, alloc, out);
+    g.disabled = true;
+    r = create(phys, ci, alloc, out);
   }
   if (r == VK_SUCCESS && out && *out) {
     g.phys = phys; g.device = *out;
     ZLOG("device captured api %u.%u sync2 %d storageExt %d f16 %d",
          VK_API_VERSION_MAJOR(g.api_version), VK_API_VERSION_MINOR(g.api_version),
          g.sync2_enabled, g.storage_ext_enabled, g.float16_enabled);
+  } else {
+    ZLOG("vkCreateDevice failed (%d)", int(r));
   }
   return r;
 }
 
 void VKAPI_CALL wrap_GetDeviceQueue(VkDevice dev, uint32_t family, uint32_t index, VkQueue* out) {
-  dev_fn<PFN_vkGetDeviceQueue>("vkGetDeviceQueue")(dev, family, index, out);
+  auto fn = dev_fn<PFN_vkGetDeviceQueue>("vkGetDeviceQueue");
+  if (!fn) { if (out) *out = VK_NULL_HANDLE; return; }
+  fn(dev, family, index, out);
   if (out && *out) g.queue_family[*out] = family;
 }
 void VKAPI_CALL wrap_GetDeviceQueue2(VkDevice dev, const VkDeviceQueueInfo2* info, VkQueue* out) {
-  dev_fn<PFN_vkGetDeviceQueue2>("vkGetDeviceQueue2")(dev, info, out);
+  auto fn = dev_fn<PFN_vkGetDeviceQueue2>("vkGetDeviceQueue2");
+  if (!fn) { if (out) *out = VK_NULL_HANDLE; return; }
+  fn(dev, info, out);
   if (out && *out && info) g.queue_family[*out] = info->queueFamilyIndex;
 }
 
@@ -404,11 +526,13 @@ VkResult VKAPI_CALL wrap_CreateSwapchainKHR(VkDevice dev, const VkSwapchainCreat
   copy.presentMode = VK_PRESENT_MODE_FIFO_KHR;  // MAILBOX would drop generated frames
   uint32_t want = uint32_t(multiplier()) + 3;
   if (copy.minImageCount < want) copy.minImageCount = want;
-  VkResult r = dev_fn<PFN_vkCreateSwapchainKHR>("vkCreateSwapchainKHR")(dev, &copy, alloc, out);
+  auto create_sc = dev_fn<PFN_vkCreateSwapchainKHR>("vkCreateSwapchainKHR");
+  if (!create_sc) { g.disabled = true; return VK_ERROR_INITIALIZATION_FAILED; }
+  VkResult r = create_sc(dev, &copy, alloc, out);
   if (r != VK_SUCCESS) {
     ZLOG("augmented swapchain failed (%d); retrying original, ZeroFG off", int(r));
     g.disabled = true;
-    return dev_fn<PFN_vkCreateSwapchainKHR>("vkCreateSwapchainKHR")(dev, ci, alloc, out);
+    return create_sc(dev, ci, alloc, out);
   }
   std::lock_guard<std::mutex> lk(g.mu);
   g.swapchain = *out;
@@ -428,19 +552,21 @@ void VKAPI_CALL wrap_DestroySwapchainKHR(VkDevice dev, VkSwapchainKHR sc,
     std::lock_guard<std::mutex> lk(g.mu);
     if (sc == g.swapchain) {
       auto dv = dev_fn<PFN_vkDestroyImageView>("vkDestroyImageView");
-      for (auto v : g.views) if (v) dv(dev, v, nullptr);
+      for (auto v : g.views) if (v && dv) dv(dev, v, nullptr);
       g.views.clear(); g.images.clear();
       g.swapchain = VK_NULL_HANDLE;
       g.hist_valid = false;
     }
   }
-  dev_fn<PFN_vkDestroySwapchainKHR>("vkDestroySwapchainKHR")(dev, sc, alloc);
+  if (auto fn = dev_fn<PFN_vkDestroySwapchainKHR>("vkDestroySwapchainKHR"))
+    fn(dev, sc, alloc);
 }
 
 VkResult VKAPI_CALL wrap_GetSwapchainImagesKHR(VkDevice dev, VkSwapchainKHR sc,
                                                uint32_t* count, VkImage* images) {
-  VkResult r = dev_fn<PFN_vkGetSwapchainImagesKHR>("vkGetSwapchainImagesKHR")(
-      dev, sc, count, images);
+  auto get_images = dev_fn<PFN_vkGetSwapchainImagesKHR>("vkGetSwapchainImagesKHR");
+  if (!get_images) return VK_ERROR_INITIALIZATION_FAILED;
+  VkResult r = get_images(dev, sc, count, images);
   if (r == VK_SUCCESS && images && count && sc == g.swapchain) {
     std::lock_guard<std::mutex> lk(g.mu);
     g.images.assign(images, images + *count);
@@ -461,6 +587,7 @@ VkResult VKAPI_CALL wrap_GetSwapchainImagesKHR(VkDevice dev, VkSwapchainKHR sc,
 
 VkResult VKAPI_CALL wrap_QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* pi) {
   auto real_present = dev_fn<PFN_vkQueuePresentKHR>("vkQueuePresentKHR");
+  if (!real_present) return VK_ERROR_INITIALIZATION_FAILED;
   std::lock_guard<std::mutex> lk(g.mu);
   auto now = std::chrono::steady_clock::now();
   if (g.last_present.time_since_epoch().count()) {
@@ -666,7 +793,7 @@ void VKAPI_CALL wrap_DestroyDevice(VkDevice dev, const VkAllocationCallbacks* al
       g.hist_valid = false; g.fg_tried = false;
     }
   }
-  dev_fn<PFN_vkDestroyDevice>("vkDestroyDevice")(dev, alloc);
+  if (auto fn = dev_fn<PFN_vkDestroyDevice>("vkDestroyDevice")) fn(dev, alloc);
 }
 
 PFN_vkVoidFunction lookup(const char* name) {
@@ -697,7 +824,13 @@ extern "C" PFN_vkVoidFunction sottr_zerofg_gipa(void* real_gipa, VkInstance inst
   auto real = reinterpret_cast<PFN_vkGetInstanceProcAddr>(real_gipa);
   if (!multiplier() || !name) return real(inst, name);  // off: pure pass-through
   if (!g.real_gipa) g.real_gipa = real;
-  if (inst && !g.instance) g.instance = inst;
+  if (inst && inst != g.instance) {
+    // DXVK may create/destroy several instances (adapter enumeration, then
+    // device); a stale cached instance makes driver proc-addr lookups
+    // return NULL. Always track the live one.
+    g.instance = inst;
+    g.real_gdpa = nullptr;
+  }
   if (!std::strcmp(name, "vkGetDeviceProcAddr")) {
     if (!g.real_gdpa)
       g.real_gdpa = reinterpret_cast<PFN_vkGetDeviceProcAddr>(

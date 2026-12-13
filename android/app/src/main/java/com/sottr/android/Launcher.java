@@ -412,7 +412,8 @@ public class Launcher extends Activity {
           .append(" fps=").append(p.getInt(PREF_FPS, defaultFps()))
           .append(" driver=").append(p.getString(VulkanDriverManager.PREF_DRIVER_MODE, "auto"))
           .append(" touch=").append(p.getString(PREF_TOUCH, "auto"))
-          .append(" pad_popup=").append(p.getBoolean(PREF_PAD_POPUP, true)).append('\n');
+          .append(" pad_popup=").append(p.getBoolean(PREF_PAD_POPUP, true))
+          .append(" zerofg=").append(p.getInt(PREF_ZEROFG, 0)).append('\n');
         VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, p);
         if (cd != null) {
             sb.append("Custom Vulkan Driver: ").append(cd.name).append(" (").append(cd.dirPath).append('/').append(cd.libName).append(")\n");
