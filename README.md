@@ -22,6 +22,7 @@ A native Android ARM64 port-in-progress of **Shadow of the Tomb Raider** (PC Ste
 - **Input:** touch Xbox-style overlay (fully customizable layout: drag/resize each control, D-pad as one group, opacity), real gamepad support with connected-name popup, keyboard/raw-input path working (profile and privacy prompts accept input)
 - **Launcher:** eclipse-themed UI, 3 categories (Choose Game / Graphics & Controls / Exit), game-import state, live Vulkan/battery chips, custom Vulkan driver import, log export. APKs are stable-signed so updates install in place without re-copying game data
 - **Saves/profile:** profile creation passes; saves write to the Android/media save path
+- **Frame generation (2026-12-13):** ZeroFG x2 reported working on device (540p / Balanced / 30 FPS cap, Mesa Turnip v27.0.0-20261212-r2-A8xx, build code 1103). The exported log (`sottr-log-20261213-120724`) proves the presenter hook ran end to end through device capture (`device captured api 1.3 sync2 1 storageExt 1 ... owner_live 1`) and the augmented FIFO swapchain (`swapchain 960x448 format 37 images>=5 FIFO`, 5 images) with no crash or D3D11 device failure in the final launch. Honest caveat: that exported log contains no `ZeroFG ready` / generated-count line, so the generated-frame count is not log-verified yet — HUD FPS counts real frames only, judge by smoothness. ZeroFG by hy300leosquizz-ctrl (Apache-2.0); switch is Off / x2 / x3 / x4 in Graphics & Controls, off by default
 - **Still being worked on:** FPS/heat optimization, remaining visual glitches, audio quality, long-session stability
 
 ## Screenshots — proof on device (2026-12-12)
@@ -66,7 +67,7 @@ Each step was found from device logs + static analysis of `SOTTR.exe`, fixed, an
 ## Architecture
 
 - **CPU:** On-device x86-64 → ARM64 Cranelift Lazy JIT (`jit/`, `libsottrjit.a`, `sottrjit-v4`) with persistent disk code cache. `SOTTR.exe` is ~38 MB with ~88,490 functions, SSE2/XMM only (no AVX), which the JIT covers. Functions compile as the game reaches them; the cache persists across launches and APK updates.
-- **Graphics:** Direct3D 11 + DXGI → DXVK-Native 1.9.2b (`gfx/dxvk/`, `gfx/hp_d3d11.cpp`) → Vulkan. DXVK is only the D3D11→Vulkan translation layer; game CPU code runs as native ARM64.
+- **Graphics:** Direct3D 11 + DXGI → DXVK-Native 1.9.2b (`gfx/dxvk/`, `gfx/hp_d3d11.cpp`) → Vulkan. DXVK is only the D3D11→Vulkan translation layer; game CPU code runs as native ARM64. Optional ZeroFG frame generation (Off / x2 / x3 / x4, off by default) interposes the DXVK Vulkan presenter (`gfx/dxvk/zerofg_presenter.cpp`); x2 reported working on device 2026-12-13 (see caveat above)
 - **Audio:** WASAPI → SDL3 AAudio (working in gameplay; quality still being tuned).
 - **Input:** XInput + Windows.Gaming.Input + Win32 raw input, customizable touch overlay (`PadView.java`), real gamepad support with connected-name popup.
 - **Win64 runtime:** Clean-room implementations in `runtime/src/` (kernel32/user32/MSVCP/UCRT/Steam/EOS-offline/Bink stubs and semantics as needed by this game). Steam is faked offline (AppID `750920`); EOS runs offline/no-platform.
