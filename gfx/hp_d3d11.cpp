@@ -23,6 +23,7 @@
 extern "C" {
 extern char w64_userdir[1024];
 void w64_log(const char* fmt, ...);
+void w64_log_error(const char* fmt, ...);
 void* hp_wsi_host_open(uint32_t w, uint32_t h);
 void* hp_wsi_window_handle(void);
 void hp_wsi_present_begin(void);
@@ -619,6 +620,9 @@ extern "C" int32_t hp_d3d11_create_device(void* adapter, uint32_t driver, uint32
     if (device && *device) fl = static_cast<ID3D11Device*>(*device)->GetFeatureLevel();
     w64_log("[d3d11] D3D11CreateDevice(adapter %p, driver %u, flags %#x, %u levels) -> %#x, feature level %#x",
             adapter, driver, flags, nlevels, unsigned(hr), fl);
+    if (hr != 0)
+        w64_log_error("[d3d11] D3D11CreateDevice failed hr=%#x adapter=%p driver=%u flags=%#x levels=%u",
+                      unsigned(hr), adapter, driver, flags, nlevels);
     return hr;
 }
 

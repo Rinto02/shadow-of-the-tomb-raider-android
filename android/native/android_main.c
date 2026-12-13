@@ -798,14 +798,24 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     {
         char errp[1200];
         snprintf(errp, sizeof errp, "%s/stderr.log", w64_userdir);
-        if (freopen(errp, "w", stderr)) setvbuf(stderr, NULL, _IOLBF, 0);
+        /* Append, never truncate: a second launch in the same export
+         * window used to erase the first launch's evidence (2026-12-13
+         * log: two launches, only the second one's marker survived). */
+        if (freopen(errp, "a", stderr)) setvbuf(stderr, NULL, _IOLBF, 0);
     }
     /* Visible build/feature marker in stderr.log: proves what env the game
      * process actually received (2026-12-13 ZeroFG crash log had no
      * SOTTRZeroFG line, so hook-vs-env could not be separated). */
-    fprintf(stderr, "[SOTTRZeroFG] SDL_main start SOTTR_ZEROFG=%s\n",
+    fprintf(stderr, "===== launch =====\n[SOTTRZeroFG] SDL_main start SOTTR_ZEROFG=%s\n",
             getenv("SOTTR_ZEROFG") ? getenv("SOTTR_ZEROFG") : "<unset>");
     fflush(stderr);
+    { const char *z = getenv("SOTTR_ZEROFG");
+      if (z && (z[0] == '2' || z[0] == '3' || z[0] == '4')) {
+        /* DXVK info/warn (required-extension misses, device creation)
+         * into runtime.log while framegen is being debugged; errors-only
+         * hid the D3D11 failure reason on 2026-12-13. */
+        setenv("HP_DXVK_LOG", "2", 0);
+      } }
     {
         static uint8_t altstack[1 << 16];
         stack_t ss = { .ss_sp = altstack, .ss_size = sizeof altstack };
@@ -822,8 +832,14 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     }
     char logp[1200];
     snprintf(logp, sizeof logp, "%s/runtime.log", w64_userdir);
-    unlink(logp);
+    /* Append with separator instead of unlink: keep previous launch. */
+    { FILE *lf = fopen(logp, "a"); if (lf) { fputs("===== launch =====\n", lf); fclose(lf); } }
     setenv("W64_LOGFILE", logp, 0);
+    { const char *z = getenv("SOTTR_ZEROFG");
+      if (z && (z[0] == '2' || z[0] == '3' || z[0] == '4')) {
+        extern void sottr_zerofg_reset(void);
+        sottr_zerofg_reset();
+      } }
     if (getenv("W64_TRACE")) w64_trace = atoi(getenv("W64_TRACE"));
     { extern int g_eh_trace; if (getenv("W64_EH_TRACE")) g_eh_trace = 1; }
     if (chdir(w64_gamedir)) {}

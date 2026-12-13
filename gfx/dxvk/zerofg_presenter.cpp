@@ -40,15 +40,18 @@ namespace {
 // Log to logcat AND stderr: the exported diagnostic log captures stderr.log
 // but its logcat tail is evicted by MIUI input spam, which hid every
 // SOTTRZeroFG line in the 2026-12-13 device log.
+extern "C" __attribute__((weak)) void w64_log_error(const char* fmt, ...);
 #define ZLOG(...) do { \
     __android_log_print(ANDROID_LOG_INFO, "SOTTRZeroFG", __VA_ARGS__); \
     std::fprintf(stderr, "[SOTTRZeroFG] " __VA_ARGS__); \
     std::fprintf(stderr, "\n"); \
     std::fflush(stderr); \
+    if (w64_log_error) w64_log_error("[SOTTRZeroFG] " __VA_ARGS__); \
   } while (0)
 
+int g_multiplier = -1;
 int multiplier() {
-  static int m = -1;
+  int& m = g_multiplier;
   if (m < 0) {
     const char* e = std::getenv("SOTTR_ZEROFG");
     m = (e && *e) ? std::atoi(e) : 0;
@@ -325,7 +328,15 @@ VkResult VKAPI_CALL wrap_CreateInstance(const VkInstanceCreateInfo* ci,
   VkInstanceCreateInfo copy = *ci;
   VkApplicationInfo app{};
   bool bumped = false;
-  if (ci->pApplicationInfo &&
+  uint32_t inst_ver = VK_API_VERSION_1_0;
+  if (auto enum_ver = real_fn<PFN_vkEnumerateInstanceVersion>("vkEnumerateInstanceVersion"))
+    enum_ver(&inst_ver);
+  ZLOG("vkCreateInstance: loader instance version %u.%u",
+       VK_API_VERSION_MAJOR(inst_ver), VK_API_VERSION_MINOR(inst_ver));
+  if (inst_ver < VK_API_VERSION_1_3) {
+    ZLOG("loader < Vulkan 1.3; ZeroFG off, DXVK original instance");
+    g.disabled = true;
+  } else if (ci->pApplicationInfo &&
       ci->pApplicationInfo->apiVersion < VK_API_VERSION_1_3) {
     app = *ci->pApplicationInfo;
     app.apiVersion = VK_API_VERSION_1_3;
@@ -930,6 +941,16 @@ extern "C" PFN_vkVoidFunction sottr_zerofg_gipa(void* real_gipa, VkInstance inst
     });
   if (auto f = lookup(name)) return f;
   return real(inst, name);
+}
+extern "C" void sottr_zerofg_reset() {
+  // Called from SDL_main after stderr.log is open: if the first hook call
+  // happened before the freopen (static init / driver probe), its one-time
+  // log went to the original stderr and was lost (2026-12-13 logs had the
+  // SDL_main marker but no hook line). Re-read env and log loudly here.
+  std::lock_guard<std::mutex> lk(g.mu);
+  g_multiplier = -1;
+  g.disabled = false;
+  ZLOG("reset at SDL_main, multiplier=%d", multiplier());
 }
 #else
 // Host build: no ZeroFG, pure pass-through (signature matches prepare.py hook).
