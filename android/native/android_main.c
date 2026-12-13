@@ -800,6 +800,12 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
         snprintf(errp, sizeof errp, "%s/stderr.log", w64_userdir);
         if (freopen(errp, "w", stderr)) setvbuf(stderr, NULL, _IOLBF, 0);
     }
+    /* Visible build/feature marker in stderr.log: proves what env the game
+     * process actually received (2026-12-13 ZeroFG crash log had no
+     * SOTTRZeroFG line, so hook-vs-env could not be separated). */
+    fprintf(stderr, "[SOTTRZeroFG] SDL_main start SOTTR_ZEROFG=%s\n",
+            getenv("SOTTR_ZEROFG") ? getenv("SOTTR_ZEROFG") : "<unset>");
+    fflush(stderr);
     {
         static uint8_t altstack[1 << 16];
         stack_t ss = { .ss_sp = altstack, .ss_size = sizeof altstack };
