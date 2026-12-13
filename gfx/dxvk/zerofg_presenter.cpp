@@ -95,6 +95,7 @@ struct State {
   double interval_ema_ms = 0;
   std::chrono::steady_clock::time_point last_present{};
   uint64_t generated = 0, skipped = 0;
+  int fg_ctx = 0;  // rotating ZeroFG frame context (never reuse in flight)
 };
 State g;
 
@@ -204,8 +205,14 @@ bool ensure_fg() {
       info.vulkan.get_instance_proc_addr = g.real_gipa;
       info.mode = zerofg::Mode::kReallyZero;  // economy engine: heat matters here
       info.backend = backend;
-      info.frame_context_count = uint32_t(multiplier() + 2);
-      info.capabilities.effective_api_version = g.api_version;
+      info.frame_context_count = 8;  // rotate: a context must not be reused
+      // until its last submission completed (ZeroFG INTEGRATION.md sec. 4)
+      // Effective version = min(instance apiVersion, device apiVersion).
+      VkPhysicalDeviceProperties props{};
+      real_fn<PFN_vkGetPhysicalDeviceProperties>(
+          "vkGetPhysicalDeviceProperties")(g.phys, &props);
+      info.capabilities.effective_api_version =
+          std::min(g.api_version, props.apiVersion);
       info.capabilities.synchronization2_enabled = g.sync2_enabled;
       info.capabilities.shader_storage_image_extended_formats_enabled = g.storage_ext_enabled;
       info.capabilities.shader_float16_enabled = g.float16_enabled;
@@ -267,11 +274,37 @@ VkResult present_one(VkQueue queue, uint32_t image_index, VkSemaphore wait) {
 
 VkResult VKAPI_CALL wrap_CreateInstance(const VkInstanceCreateInfo* ci,
                                         const VkAllocationCallbacks* alloc, VkInstance* out) {
-  VkResult r = real_fn<PFN_vkCreateInstance>("vkCreateInstance")(ci, alloc, out);
+  // DXVK-Native 1.9.2b requests Vulkan 1.1 (dxvk_instance.cpp apiVersion =
+  // VK_MAKE_VERSION(1,1,0)); ZeroFG requires effective >= 1.3 +
+  // synchronization2, so on the stock instance its Create always fails and
+  // frame generation silently never runs. This wrapper is only installed
+  // when ZeroFG is on: bump the requested version to 1.3 (the device still
+  // decides support; Adreno 825/Turnip is 1.3+), fail open to DXVK's
+  // original create info if the driver refuses.
+  VkInstanceCreateInfo copy = *ci;
+  VkApplicationInfo app{};
+  bool bumped = false;
+  if (ci->pApplicationInfo &&
+      ci->pApplicationInfo->apiVersion < VK_API_VERSION_1_3) {
+    app = *ci->pApplicationInfo;
+    app.apiVersion = VK_API_VERSION_1_3;
+    copy.pApplicationInfo = &app;
+    bumped = true;
+  }
+  VkResult r = real_fn<PFN_vkCreateInstance>("vkCreateInstance")(
+      bumped ? &copy : ci, alloc, out);
+  if (r != VK_SUCCESS && bumped) {
+    ZLOG("Vulkan 1.3 instance refused (%d); retrying DXVK original, ZeroFG off",
+         int(r));
+    g.disabled = true;
+    r = real_fn<PFN_vkCreateInstance>("vkCreateInstance")(ci, alloc, out);
+    bumped = false;
+  }
   if (r == VK_SUCCESS && out && *out) {
     g.instance = *out;
     if (ci && ci->pApplicationInfo)
-      g.api_version = ci->pApplicationInfo->apiVersion;
+      g.api_version = bumped ? VK_API_VERSION_1_3
+                             : ci->pApplicationInfo->apiVersion;
   }
   return r;
 }
@@ -323,13 +356,22 @@ VkResult VKAPI_CALL wrap_CreateDevice(VkPhysicalDevice phys, const VkDeviceCreat
       g.float16_enabled = true;
     }
   }
-  if (!have13 && g.api_version >= VK_API_VERSION_1_3 && sup13.synchronization2) {
+  // DXVK 1.9's chain has no Vulkan12/13 feature structs, so append ours
+  // (instance was bumped to 1.3 above; only claim what support query says).
+  void* chain_head = const_cast<void*>(ci->pNext);
+  if (!have12 && sup12.shaderFloat16) {
+    f12.shaderFloat16 = VK_TRUE;
+    f12.pNext = chain_head;
+    chain_head = &f12;
+    g.float16_enabled = true;
+  }
+  if (!have13 && sup13.synchronization2) {
     f13.synchronization2 = VK_TRUE;
-    f13.pNext = const_cast<void*>(ci->pNext);
-    copy.pNext = &f13;
+    f13.pNext = chain_head;
+    chain_head = &f13;
     g.sync2_enabled = true;
   }
-  (void)have12; (void)f12;
+  copy.pNext = chain_head;
   VkResult r = real_fn<PFN_vkCreateDevice>("vkCreateDevice")(phys, &copy, alloc, out);
   if (r != VK_SUCCESS) {  // fail open: DXVK's original create info
     g.sync2_enabled = g.storage_ext_enabled = g.float16_enabled = false;
@@ -526,7 +568,10 @@ VkResult VKAPI_CALL wrap_QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* 
       out.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT |
                   VK_IMAGE_USAGE_TRANSFER_DST_BIT;
       float phase = float(i + 1) / float(mult);
-      auto st = g.fg->Interpolate(cmd, uint32_t(i), prev, cur, phase, out);
+      // Rotate contexts: reusing index 0 every frame overwrites working
+      // resources still in flight on a saturated GPU.
+      auto st = g.fg->Interpolate(cmd, uint32_t(g.fg_ctx), prev, cur, phase, out);
+      g.fg_ctx = (g.fg_ctx + 1) % 8;
       if (st != zerofg::Status::kSuccess) {
         ZLOG("ZeroFG Interpolate failed (%d); disabling for session", int(st));
         gen_ok = false;
@@ -583,8 +628,10 @@ VkResult VKAPI_CALL wrap_QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* 
   }
 
   // Present generated frames first, paced, then the real frame.
+  // Generated frame sits at the midpoint: at 25 FPS real (40 ms) x2 needs
+  // ~20 ms spacing. The old 8 ms cap bunched S+R together (8/32 ms judder).
   double pace_ms = g.interval_ema_ms > 0
-      ? std::min(g.interval_ema_ms / mult, 8.0) : 0;
+      ? std::min(g.interval_ema_ms / mult, 25.0) : 0;
   for (size_t i = 0; i < extra_idx.size(); i++) {
     present_one(queue, extra_idx[i], signals[i]);
     g.generated++;
