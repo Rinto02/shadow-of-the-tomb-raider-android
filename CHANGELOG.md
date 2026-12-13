@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Layout A on-screen controller (both joysticks):** right joystick added bottom-right for camera rotation (XInput RX/RY), ABXY diamond moved above it, D-pad above left stick, LB/LT + RB/RT rectangle shoulders, L3/R3/View/Menu kept. Right stick is independently draggable/resizable in Customize Controller Layout (saved as `RSTICK`); old saved layouts without it migrate ABXY/R3 to Layout A defaults so the camera stick is not covered. Dragging empty screen still looks around. Not device-verified yet.
+
 ## v1.0.2 (2026-12-13)
 
 - **ZeroFG frame generation verified working on device** (Off / x2 / x3 / x4, off by default; hy300leosquizz-ctrl, Apache-2.0): x2 generated 1201 frames @ 3694 presents, skipped 0 (log `sottr-log-20261213-153015`, Redmi Turbo 4 Pro / Adreno 825, 540p/Balanced). 30 FPS cap recommended for consistent generation; HUD FPS counts real frames only.

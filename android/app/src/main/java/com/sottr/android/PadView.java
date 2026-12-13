@@ -70,12 +70,14 @@ public class PadView extends View {
     private final RectF toggle = new RectF();
     private boolean shown, contextMode, editMode;
     private float opacity = 1f;
-    private int selected = -1; // btn index, -1 = stick
+    private int selected = -1; // btn index, -1 = left stick, -4 = right stick
     private float stickFx = -1, stickFy = -1, stickSize = 1f, defStickR;
+    private float rStickFx = -1, rStickFy = -1, rStickSize = 1f;
+    private boolean hasSavedLayout, hasSavedRStick, layoutAMigrated;
     private float dragOffX, dragOffY, pinchDist;
     // Editor group drag: D-pad (btns 8..11) is bound as one cross.
     // The joystick is separate: drag/resize each independently.
-    private float dragStartX, dragStartY, snapStickX, snapStickY;
+    private float dragStartX, dragStartY, snapStickX, snapStickY, snapRStickX, snapRStickY;
     private final float[] snapX = new float[16], snapY = new float[16];
     private boolean dpadNormalized;
     private boolean dragActive; // only drag when touch started on an element
@@ -87,6 +89,7 @@ public class PadView extends View {
     static final float LOOK_GAIN = 1.0f;
     private final SparseArray<Integer> owner = new SparseArray<>();
     private float stickCx, stickCy, stickR, lx, ly, rsX0, rsY0;
+    private float rStickCx, rStickCy, rStickR, rx, ry;
     private long rsT0;
     private boolean rsMoved;
     private int held, stickBits;
@@ -202,12 +205,14 @@ public class PadView extends View {
     private int alpha(int a) { return Math.max(0, Math.min(255, Math.round(a * opacity))); }
     private int argb(int a, int r, int g, int b) { return Color.argb(alpha(a), r, g, b); }
     public void setEditMode(boolean e) { editMode = e; shown = true; invalidate(); }
-    public String selectedName() { return selected < 0 ? "Joystick" : isDpad(selected) ? "D-Pad" : btns[selected].id; }
+    public String selectedName() { return selected == -4 ? "Right Joystick" : selected < 0 ? "Left Joystick" : isDpad(selected) ? "D-Pad" : btns[selected].id; }
     public float getOpacity() { return opacity; }
     public void setOpacity(float o) { opacity = Math.max(0.2f, Math.min(1f, o)); invalidate(); }
     public void adjustSelectedSize(float f) {
-        if (selected < 0) {
-            // Joystick only: D-pad size/position untouched.
+        if (selected == -4) {
+            rStickSize = Math.max(0.4f, Math.min(2.2f, rStickSize * f));
+        } else if (selected < 0) {
+            // Left joystick only: D-pad/right stick untouched.
             stickSize = Math.max(0.4f, Math.min(2.2f, stickSize * f));
         } else if (isDpad(selected)) {
             // D-pad only: all four buttons + cross spacing scale
@@ -229,7 +234,7 @@ public class PadView extends View {
     }
     public void resetCustom() {
         for (Btn b : btns) { b.customFx = b.customFy = -1; b.customSize = 1f; }
-        stickFx = stickFy = -1; stickSize = 1f; opacity = 1f;
+        stickFx = stickFy = -1; stickSize = 1f; rStickFx = rStickFy = -1; rStickSize = 1f; opacity = 1f;
         if (lastW > 0) layoutPad(lastW, lastH);
         invalidate();
     }
@@ -239,6 +244,7 @@ public class PadView extends View {
             opacity = Math.max(0.2f, Math.min(1f, p.getInt(PREF_PAD_OPACITY, 100) / 100f));
             String v = p.getString(PREF_PAD_CUSTOM, "");
             if (v == null || v.isEmpty()) return;
+            hasSavedLayout = true;
             for (String part : v.split(";")) {
                 String[] kv = part.split(":");
                 if (kv.length != 2) continue;
@@ -246,6 +252,7 @@ public class PadView extends View {
                 if (n.length != 3) continue;
                 float fx = Float.parseFloat(n[0]), fy = Float.parseFloat(n[1]), sz = Float.parseFloat(n[2]);
                 if ("STICK".equals(kv[0])) { stickFx = fx; stickFy = fy; stickSize = sz; continue; }
+                if ("RSTICK".equals(kv[0])) { rStickFx = fx; rStickFy = fy; rStickSize = sz; hasSavedRStick = true; continue; }
                 for (Btn b : btns) if (b.id.equals(kv[0])) { b.customFx = fx; b.customFy = fy; b.customSize = sz; }
             }
         } catch (Exception ignored) { }
@@ -260,7 +267,10 @@ public class PadView extends View {
         }
         float sfx = stickFx >= 0 ? stickFx : (lastW > 0 ? stickCx / lastW : 0);
         float sfy = stickFy >= 0 ? stickFy : (lastH > 0 ? stickCy / lastH : 0);
-        sb.append("STICK:").append(sfx).append(',').append(sfy).append(',').append(stickSize);
+        sb.append("STICK:").append(sfx).append(',').append(sfy).append(',').append(stickSize).append(';');
+        float rsfx = rStickFx >= 0 ? rStickFx : (lastW > 0 ? rStickCx / lastW : 0);
+        float rsfy = rStickFy >= 0 ? rStickFy : (lastH > 0 ? rStickCy / lastH : 0);
+        sb.append("RSTICK:").append(rsfx).append(',').append(rsfy).append(',').append(rStickSize);
         getContext().getSharedPreferences(Launcher.PREFS, Context.MODE_PRIVATE).edit()
             .putString(PREF_PAD_CUSTOM, sb.toString())
             .putInt(PREF_PAD_OPACITY, Math.round(opacity * 100)).apply();
@@ -294,9 +304,23 @@ public class PadView extends View {
         }
         // Controller scaling (Tweaks): one unit drives every button,
         // stick and anchor, so the whole pad grows/shrinks together.
+        if (!layoutAMigrated) {
+            layoutAMigrated = true;
+            if (hasSavedLayout && !hasSavedRStick) {
+                // Layout A migration: old saves have ABXY/R3 where the
+                // right (camera) joystick now lives. Reset only those
+                // to Layout A defaults; every other custom element and
+                // the left stick/D-pad stay exactly as saved.
+                for (int i : new int[]{4, 5, 6, 7, 13}) {
+                    btns[i].customFx = btns[i].customFy = -1; btns[i].customSize = 1f;
+                }
+            }
+        }
         float u = Math.min(w, h) / 12f * scale;
         defStickR = u * 1.75f; stickR = defStickR * stickSize; stickCx = u * 2.45f; stickCy = h - u * 2.65f;
         if (stickFx >= 0) { stickCx = stickFx * w; stickCy = stickFy * h; }
+        rStickR = defStickR * rStickSize; rStickCx = w - u * 2.45f; rStickCy = h - u * 2.65f;
+        if (rStickFx >= 0) { rStickCx = rStickFx * w; rStickCy = rStickFy * h; }
         // All four shoulders EXACTLY the same size (RT looked smaller)
         // and on the same top level: LB first then LT on its side at
         // top-left, RB then RT top-right (below the HUD pill), per
@@ -307,7 +331,7 @@ public class PadView extends View {
         place(3, w - u * 3.6f, u * 2.35f, shR);             // RB
         place(2, w - u * 1.7f, u * 2.35f, shR);             // RT
         // ABXY diamond right side
-        float fx = w - u * 3.1f, fy = h - u * 4.1f, fr = u * 0.82f, fd = u * 1.55f;
+        float fx = w - u * 3.1f, fy = h - u * 6.35f, fr = u * 0.82f, fd = u * 1.55f; // ABXY above right stick (Layout A)
         place(4, fx, fy - fd, fr);                          // Y
         place(5, fx - fd, fy, fr);                          // X
         place(6, fx + fd, fy, fr);                          // B
@@ -329,6 +353,19 @@ public class PadView extends View {
         small.setTextSize(u * 0.30f);
     }
 
+    private void drawStick(Canvas cv, float cx, float cy, float r, float ax, float ay) {
+        fill.setColor(argb(34, 255, 255, 255));
+        cv.drawCircle(cx, cy, r, fill);
+        cv.drawCircle(cx, cy, r, stroke);
+        small.setTextSize(r * 0.24f);
+        cv.drawText("▲", cx, cy - r * 0.72f, small);
+        cv.drawText("▼", cx, cy + r * 0.88f, small);
+        cv.drawText("◀", cx - r * 0.82f, cy + small.getTextSize() / 3, small);
+        cv.drawText("▶", cx + r * 0.82f, cy + small.getTextSize() / 3, small);
+        fill.setColor(argb(130, 255, 255, 255));
+        cv.drawCircle(cx + ax * r * 0.55f, cy - ay * r * 0.55f, r * 0.40f, fill);
+    }
+
     private boolean visible(Btn b) {
         return shown;
     }
@@ -343,17 +380,8 @@ public class PadView extends View {
         }
         if (!shown) return;
         stroke.setAlpha(alpha(110)); small.setAlpha(alpha(220));
-        // left joystick: glass ring, direction ticks, light knob
-        fill.setColor(argb(34, 255, 255, 255));
-        cv.drawCircle(stickCx, stickCy, stickR, fill);
-        cv.drawCircle(stickCx, stickCy, stickR, stroke);
-        small.setTextSize(stickR * 0.24f);
-        cv.drawText("▲", stickCx, stickCy - stickR * 0.72f, small);
-        cv.drawText("▼", stickCx, stickCy + stickR * 0.88f, small);
-        cv.drawText("◀", stickCx - stickR * 0.82f, stickCy + small.getTextSize() / 3, small);
-        cv.drawText("▶", stickCx + stickR * 0.82f, stickCy + small.getTextSize() / 3, small);
-        fill.setColor(argb(130, 255, 255, 255));
-        cv.drawCircle(stickCx + lx * stickR * 0.55f, stickCy - ly * stickR * 0.55f, stickR * 0.40f, fill);
+        drawStick(cv, stickCx, stickCy, stickR, lx, ly);
+        drawStick(cv, rStickCx, rStickCy, rStickR, rx, ry);
         for (Btn b : btns) {
             if (!visible(b)) continue;
             boolean down = (b.bits != 0 && (held & b.bits) != 0) || (b.vk != 0 && vkDown[b.vk]);
@@ -391,8 +419,9 @@ public class PadView extends View {
             Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
             ring.setStyle(Paint.Style.STROKE); ring.setStrokeWidth(4f);
             ring.setColor(Color.argb(255, 232, 178, 84));
-            if (selected < 0) {
-                // Joystick only.
+            if (selected == -4) {
+                cv.drawCircle(rStickCx, rStickCy, rStickR + 6, ring);
+            } else if (selected < 0) {
                 cv.drawCircle(stickCx, stickCy, stickR + 6, ring);
             } else if (isDpad(selected)) {
                 // D-pad group only: ring the whole cross.
@@ -423,7 +452,14 @@ public class PadView extends View {
         }
         if (best >= 0) return best;
         float dx = x - stickCx, dy = y - stickCy;
-        if (dx * dx + dy * dy < stickR * stickR * 2.1f) return -1;
+        float lDist = dx * dx + dy * dy;
+        float rdx = x - rStickCx, rdy = y - rStickCy;
+        float rDist = rdx * rdx + rdy * rdy;
+        boolean lHit = lDist < stickR * stickR * 2.1f;
+        boolean rHit = rDist < rStickR * rStickR * 2.1f;
+        if (lHit && rHit) return lDist <= rDist ? -1 : -4;
+        if (rHit) return -4;
+        if (lHit) return -1;
         return -2;
     }
 
@@ -451,7 +487,9 @@ public class PadView extends View {
             if (a == MotionEvent.ACTION_CANCEL || a == MotionEvent.ACTION_UP) owner.clear();
             if (h != null && h == -2 && !rsMoved && e.getEventTime() - rsT0 < 600)
                 SottrActivity.nativeTap(e.getX(idx) / getWidth(), e.getY(idx) / getHeight());
-            if (owner.size() == 0) { lx = ly = 0; }
+            if (h != null && h == -1) { lx = ly = 0; }
+            if (h != null && h == -4) { rx = ry = 0; }
+            if (owner.size() == 0) { lx = ly = rx = ry = 0; }
             recompute();
             return true;
         }
@@ -479,21 +517,24 @@ public class PadView extends View {
         float x = e.getX(idx), y = e.getY(idx);
         if (a == MotionEvent.ACTION_DOWN) {
             int h = hit(x, y);
-            dragActive = (h >= 0 || h == -1);
+            dragActive = (h >= 0 || h == -1 || h == -4);
             if (h == -3) return true;
             if (h >= 0) selected = h;
-            else if (h == -1) selected = -1;
+            else if (h == -1 || h == -4) selected = h;
             // Snapshot every centre; the drag applies one shared delta.
             dragStartX = x; dragStartY = y;
-            snapStickX = stickCx; snapStickY = stickCy;
+            snapStickX = stickCx; snapStickY = stickCy; snapRStickX = rStickCx; snapRStickY = rStickCy;
             for (int i = 0; i < btns.length; i++) { snapX[i] = btns[i].r.centerX(); snapY[i] = btns[i].r.centerY(); }
             invalidate();
         } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
             dragActive = false; pinchDist = 0;
         } else if (a == MotionEvent.ACTION_MOVE && dragActive) {
             float dx = x - dragStartX, dy = y - dragStartY;
-            if (selected < 0) {
-                // Joystick only: D-pad stays where it is.
+            if (selected == -4) {
+                rStickFx = clamp01((snapRStickX + dx) / lastW);
+                rStickFy = clamp01((snapRStickY + dy) / lastH);
+            } else if (selected < 0) {
+                // Left joystick only: D-pad/right stick stay.
                 stickFx = clamp01((snapStickX + dx) / lastW);
                 stickFy = clamp01((snapStickY + dy) / lastH);
             } else if (isDpad(selected)) {
@@ -522,6 +563,11 @@ public class PadView extends View {
                 float dx = (x - stickCx) / stickR, dy = (y - stickCy) / stickR, m = (float) Math.hypot(dx, dy);
                 if (m > 1) { dx /= m; dy /= m; }
                 if (dx != lx || -dy != ly) { lx = dx; ly = -dy; changed = true; }
+            } else if (h == -4) {
+                // Right joystick = camera (XInput RX/RY).
+                float dx = (x - rStickCx) / rStickR, dy = (y - rStickCy) / rStickR, m = (float) Math.hypot(dx, dy);
+                if (m > 1) { dx /= m; dy /= m; }
+                if (dx != rx || -dy != ry) { rx = dx; ry = -dy; changed = true; }
             } else if (h == -2) {
                 if (Math.hypot(x - rsX0, y - rsY0) > Math.max(stickR * 0.15f, 12f)) rsMoved = true;
                 if (rsMoved) SottrActivity.nativeLook((x - lookX) * LOOK_GAIN / getWidth(), (y - lookY) * LOOK_GAIN / getHeight());
@@ -540,7 +586,7 @@ public class PadView extends View {
         if (changed) recompute();
     }
 
-    private void release() { owner.clear(); lx = ly = 0; stickBits = 0; recompute(); }
+    private void release() { owner.clear(); lx = ly = rx = ry = 0; stickBits = 0; recompute(); }
 
     /* Every button also sends its keyboard key. At dialogs/menus
      * (contextMode: cursor shown or profile prompt) A sends ONLY Enter
@@ -585,7 +631,7 @@ public class PadView extends View {
             }
         }
         SottrActivity.nativeSetPad(held & 0xFFFF, (held & LT) != 0 ? 255 : 0, (held & RT) != 0 ? 255 : 0,
-                (int) (lx * 32767), (int) (ly * 32767), 0, 0);
+                (int) (lx * 32767), (int) (ly * 32767), (int) (rx * 32767), (int) (ry * 32767));
         invalidate();
     }
 }
