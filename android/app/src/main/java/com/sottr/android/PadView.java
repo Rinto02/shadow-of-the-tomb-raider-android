@@ -35,6 +35,12 @@ public class PadView extends View {
 
     static final String PREF_PAD_CUSTOM = "pad_custom"; // id:fx,fy,size;... normalized
     static final String PREF_PAD_OPACITY = "pad_opacity"; // 20..100 %
+    /* sottr-editor-tabs-v1: ROTTR-style editor tabs, but SOTTR has no
+     * dynamic native-touch states, so these are editor-only filters
+     * over the one Layout A Xbox overlay. Gameplay always shows the
+     * full overlay, and a control has ONE shared saved position/size
+     * no matter which tab edited it (same pad_custom record). */
+    static final int EDIT_GAME = 0, EDIT_AIM = 1, EDIT_WEAPON = 2, EDIT_NAV = 3;
     private static final class Btn {
         final String id;
         final String glyph, label;
@@ -81,6 +87,10 @@ public class PadView extends View {
     private final float[] snapX = new float[16], snapY = new float[16];
     private boolean dpadNormalized;
     private boolean dragActive; // only drag when touch started on an element
+    private boolean pinchActive; // only pinch a drag that started on an element
+    private int editTab = EDIT_GAME;
+    private int savedCount; // recognized pad_custom entries (16 buttons + 2 sticks max)
+    private final RectF snapBounds = new RectF(); // selected visual bounds at drag start
     private static boolean isDpad(int i) { return i >= 8 && i <= 11; }
     private final String touchMode;
     private static boolean yFixLogged;
@@ -145,24 +155,57 @@ public class PadView extends View {
         return (n != null && !n.trim().isEmpty()) ? n.trim() : null;
     }
 
-    private static boolean hasHardwareGamepad() {
-        return !realGamepads().isEmpty();
+    /** touch-gamepad-hide-v1 (ROTTR, device-proven), VISIBILITY ONLY.
+     *  isRealGamepad() is unchanged, so notification and every input
+     *  path keep their behaviour. A device may hide touch only when
+     *  Android reports it external and non-virtual and it passes the
+     *  gamepad/joystick + known-fake checks. Exact-name guard:
+     *  uinput-xiaomi can never hide touch even if a ROM reports it
+     *  external; this does not remove, filter or disable its input
+     *  or notification. */
+    static boolean hidesTouch(InputDevice d) {
+        if (d == null || d.isVirtual() || !d.isExternal() || !isRealGamepad(d)) return false;
+        String name = d.getName();
+        return name == null || !"uinput-xiaomi".equalsIgnoreCase(name.trim());
     }
 
-    public void hideForGamepad() {
-        if (shown) {
-            shown = false;
-            release();
-            invalidate();
+    static java.util.List<InputDevice> touchVisibilityCandidates() {
+        java.util.List<InputDevice> out = new java.util.ArrayList<>();
+        for (int id : InputDevice.getDeviceIds()) {
+            InputDevice d = InputDevice.getDevice(id);
+            if (d == null) continue;
+            int src = d.getSources();
+            if ((src & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
+                    || (src & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK) out.add(d);
         }
+        return out;
     }
 
-    /** Hardware pad unplugged: in Auto mode the touch controller comes back. */
-    public void showForNoGamepad() {
-        if ("auto".equals(touchMode) && !shown) {
-            shown = true;
-            invalidate();
-        }
+    static String touchDeviceDiagnostic(InputDevice d) {
+        String name = d.getName() != null ? d.getName().trim() : "";
+        name = name.replace('\n', ' ').replace('\r', ' ').replace('"', '\'');
+        return "id=" + d.getId() + " name=\"" + name + "\""
+                + " external=" + (d.isExternal() ? 1 : 0)
+                + " virtual=" + (d.isVirtual() ? 1 : 0)
+                + " sources=0x" + Integer.toHexString(d.getSources())
+                + " vendor=0x" + Integer.toHexString(d.getVendorId())
+                + " product=0x" + Integer.toHexString(d.getProductId())
+                + " notification-pad=" + (isRealGamepad(d) ? 1 : 0)
+                + " hides-touch=" + (hidesTouch(d) ? 1 : 0);
+    }
+
+    /** Hide/show only this overlay. Hiding clears held touch first
+     *  (hardware pads merge separately, physical input untouched);
+     *  editor always stays visible. HUD/notification are separate. */
+    void setHiddenForGamepad(boolean hidden, String why) {
+        if (editMode) { shown = true; setVisibility(VISIBLE); setEnabled(true); setClickable(true); invalidate(); return; }
+        if (hidden) release();
+        shown = !hidden;
+        setVisibility(hidden ? GONE : VISIBLE);
+        setEnabled(!hidden);
+        setClickable(!hidden);
+        if (!hidden) recompute();
+        invalidate();
     }
 
     /** Resizable on-screen controller: 0.70 (small) .. 1.20 (large), 1.0 default. */
@@ -180,9 +223,10 @@ public class PadView extends View {
         super(c);
         this.touchMode = touchMode;
         this.scale = Math.max(0.70f, Math.min(1.20f, scale));
-        if ("on".equals(touchMode)) shown = true;
-        else if ("off".equals(touchMode)) shown = false;
-        else shown = !hasHardwareGamepad();
+        // touch-gamepad-hide-v1: always on from start, no top toggle,
+        // no Auto/Off gate. SottrActivity hides only for a proven real
+        // external gamepad and restores on disconnect.
+        shown = true;
         stroke.setStyle(Paint.Style.STROKE);
         stroke.setStrokeWidth(1.6f);
         stroke.setColor(Color.argb(110, 255, 255, 255));
@@ -193,6 +237,9 @@ public class PadView extends View {
         small.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
         small.setTextAlign(Paint.Align.CENTER);
         loadCustom();
+        // Sparse: once per PadView (editor open / game launch), never per frame.
+        android.util.Log.i("SOTTRRecomp", "[input] sottr-editor-tabs-v1 tabs=GAME/AIM/WEAPON/NAV"
+                + " custom=" + (hasSavedLayout ? 1 : 0) + " count=" + savedCount);
         if (!yFixLogged) {
             yFixLogged = true;
             android.util.Log.i("SOTTRRecomp", "[input] sottr-y-map-fix-v1 touch-y=xinput-only other-mirrors=kept");
@@ -203,17 +250,114 @@ public class PadView extends View {
     private void place(int i, float cx, float cy, float r) {
         btns[i].defR = r;
         if (btns[i].customFx >= 0 && lastW > 0) {
-            cx = btns[i].customFx * lastW; cy = btns[i].customFy * lastH; r = r * btns[i].customSize;
+            cx = btns[i].customFx * lastW; cy = btns[i].customFy * lastH;
         }
+        // Size always applies, even at the Layout A default position:
+        // before, -/+ or pinch on a never-dragged button changed only
+        // customSize and showed nothing until a drag (or a save/reload).
+        r = r * btns[i].customSize;
         btns[i].r.set(cx - r, cy - r, cx + r, cy + r);
     }
     private int alpha(int a) { return Math.max(0, Math.min(255, Math.round(a * opacity))); }
     private int argb(int a, int r, int g, int b) { return Color.argb(alpha(a), r, g, b); }
-    public void setEditMode(boolean e) { editMode = e; shown = true; invalidate(); }
+    public void setEditMode(boolean e) {
+        editMode = e; shown = true; dragActive = false; pinchActive = false; pinchDist = 0;
+        if (e && !selectedInEditTab())
+            selected = editTab == EDIT_AIM ? 0 : editTab == EDIT_WEAPON ? 8 : -1;
+        setVisibility(VISIBLE); setEnabled(true); setClickable(true); invalidate();
+    }
+
+    /* Tab membership from the existing SOTTR mapping only, no new
+     * mappings invented (indices: 0 LT, 1 LB, 2 RT, 3 RB, 4 Y, 5 X,
+     * 6 B, 7 A, 8..11 D-pad, 12 L3, 13 R3, 14 VIEW, 15 MENU):
+     *  GAME   full Layout A (all 16 buttons + both sticks; L3 lives here)
+     *  AIM    LT/RMB aim, RT/LMB bow, LB/RB shoulders, R3 instinct,
+     *         right (camera) stick, and the face buttons the gameplay
+     *         map already uses in combat (A, B crouch, X, Y XInput-only)
+     *  WEAPON the D-pad group alone (documented weapon swap; D-pad Up's
+     *         heal mirror stays, the cross is one bound group)
+     *  NAV    D-pad arrows, A confirm, B cancel, VIEW map, MENU,
+     *         left stick (movement + menu arrows), right stick (camera) */
+    private boolean buttonInEditTab(int i) {
+        switch (editTab) {
+        case EDIT_AIM: return i <= 7 || i == 13;
+        case EDIT_WEAPON: return isDpad(i);
+        case EDIT_NAV: return isDpad(i) || i == 6 || i == 7 || i == 14 || i == 15;
+        default: return true; // EDIT_GAME
+        }
+    }
+    private boolean stickInEditTab(boolean right) {
+        if (editTab == EDIT_AIM) return right;
+        return editTab != EDIT_WEAPON; // GAME and NAV show both sticks
+    }
+    private boolean selectedInEditTab() {
+        return selected == -4 ? stickInEditTab(true)
+                : selected < 0 ? stickInEditTab(false) : buttonInEditTab(selected);
+    }
+    /** Switch the editor filter only. Positions/sizes are shared, so
+     *  nothing is copied per tab; a selection the new tab hides moves
+     *  to that tab's first control so -/+ never resize a hidden one. */
+    public void setEditTab(int tab) {
+        editTab = Math.max(EDIT_GAME, Math.min(EDIT_NAV, tab));
+        dragActive = false; pinchActive = false; pinchDist = 0;
+        if (!selectedInEditTab())
+            selected = editTab == EDIT_AIM ? 0 : editTab == EDIT_WEAPON ? 8 : -1;
+        shown = true; setVisibility(VISIBLE); setEnabled(true); setClickable(true);
+        invalidate();
+    }
+
+    /** What is actually drawn: shoulders are wider-than-tall rectangles. */
+    private RectF buttonVisualRect(int i) {
+        RectF r = new RectF(btns[i].r);
+        if (i <= 3) r.inset(-r.width() * 0.14f, r.height() * 0.10f);
+        return r;
+    }
+    private RectF selectedBounds() {
+        if (selected == -4) return new RectF(rStickCx - rStickR, rStickCy - rStickR, rStickCx + rStickR, rStickCy + rStickR);
+        if (selected < 0) return new RectF(stickCx - stickR, stickCy - stickR, stickCx + stickR, stickCy + stickR);
+        if (isDpad(selected)) {
+            RectF g = buttonVisualRect(8);
+            for (int i = 9; i <= 11; i++) g.union(buttonVisualRect(i));
+            return g;
+        }
+        return buttonVisualRect(selected);
+    }
+    /** Shift that puts [lo,hi] fully inside [0,extent] (centred if larger). */
+    private static float shiftToFit(float lo, float hi, float extent) {
+        if (hi - lo >= extent) return (extent - (hi - lo)) / 2f - lo;
+        if (lo < 0) return -lo;
+        if (hi > extent) return extent - hi;
+        return 0;
+    }
+    private void shiftSelected(float dx, float dy) {
+        if (selected == -4) {
+            rStickFx = (rStickCx + dx) / lastW; rStickFy = (rStickCy + dy) / lastH;
+        } else if (selected < 0) {
+            stickFx = (stickCx + dx) / lastW; stickFy = (stickCy + dy) / lastH;
+        } else if (isDpad(selected)) {
+            for (int i = 8; i <= 11; i++) {
+                btns[i].customFx = (btns[i].r.centerX() + dx) / lastW;
+                btns[i].customFy = (btns[i].r.centerY() + dy) / lastH;
+            }
+        } else {
+            btns[selected].customFx = (btns[selected].r.centerX() + dx) / lastW;
+            btns[selected].customFy = (btns[selected].r.centerY() + dy) / lastH;
+        }
+    }
+    /** Whole control/group on screen, not just its centre: the old
+     *  centre-only clamp01 left controls half off screen and flattened
+     *  the D-pad cross against an edge (each direction clamped alone). */
+    private void clampSelectedOnScreen() {
+        if (lastW <= 0 || lastH <= 0) return;
+        RectF b = selectedBounds();
+        float dx = shiftToFit(b.left, b.right, lastW), dy = shiftToFit(b.top, b.bottom, lastH);
+        if (dx != 0 || dy != 0) { shiftSelected(dx, dy); layoutPad(lastW, lastH); }
+    }
     public String selectedName() { return selected == -4 ? "Right Joystick" : selected < 0 ? "Left Joystick" : isDpad(selected) ? "D-Pad" : btns[selected].id; }
     public float getOpacity() { return opacity; }
     public void setOpacity(float o) { opacity = Math.max(0.2f, Math.min(1f, o)); invalidate(); }
     public void adjustSelectedSize(float f) {
+        if (!(f > 0) || Float.isInfinite(f)) return; // degenerate pinch distance
         if (selected == -4) {
             rStickSize = Math.max(0.4f, Math.min(2.2f, rStickSize * f));
         } else if (selected < 0) {
@@ -225,16 +369,22 @@ public class PadView extends View {
             float cx = 0, cy = 0;
             for (int i = 8; i <= 11; i++) { cx += btns[i].r.centerX(); cy += btns[i].r.centerY(); }
             cx /= 4f; cy /= 4f;
+            // Spacing uses the factor the clamped size actually got:
+            // before, repeated +/- past 0.4/2.2 kept spreading or
+            // collapsing the cross while the buttons stopped resizing.
+            float oldSize = btns[8].customSize;
+            float newSize = Math.max(0.4f, Math.min(2.2f, oldSize * f));
+            float eff = oldSize > 0 ? newSize / oldSize : 1f;
             for (int i = 8; i <= 11; i++) {
-                float nx = cx + (btns[i].r.centerX() - cx) * f;
-                float ny = cy + (btns[i].r.centerY() - cy) * f;
+                float nx = cx + (btns[i].r.centerX() - cx) * eff;
+                float ny = cy + (btns[i].r.centerY() - cy) * eff;
                 if (lastW > 0) { btns[i].customFx = nx / lastW; btns[i].customFy = ny / lastH; }
-                btns[i].customSize = Math.max(0.4f, Math.min(2.2f, btns[i].customSize * f));
+                btns[i].customSize = newSize;
             }
         } else {
             btns[selected].customSize = Math.max(0.4f, Math.min(2.2f, btns[selected].customSize * f));
         }
-        if (lastW > 0) layoutPad(lastW, lastH);
+        if (lastW > 0) { layoutPad(lastW, lastH); clampSelectedOnScreen(); }
         invalidate();
     }
     public void resetCustom() {
@@ -256,9 +406,9 @@ public class PadView extends View {
                 String[] n = kv[1].split(",");
                 if (n.length != 3) continue;
                 float fx = Float.parseFloat(n[0]), fy = Float.parseFloat(n[1]), sz = Float.parseFloat(n[2]);
-                if ("STICK".equals(kv[0])) { stickFx = fx; stickFy = fy; stickSize = sz; continue; }
-                if ("RSTICK".equals(kv[0])) { rStickFx = fx; rStickFy = fy; rStickSize = sz; hasSavedRStick = true; continue; }
-                for (Btn b : btns) if (b.id.equals(kv[0])) { b.customFx = fx; b.customFy = fy; b.customSize = sz; }
+                if ("STICK".equals(kv[0])) { stickFx = fx; stickFy = fy; stickSize = sz; savedCount++; continue; }
+                if ("RSTICK".equals(kv[0])) { rStickFx = fx; rStickFy = fy; rStickSize = sz; hasSavedRStick = true; savedCount++; continue; }
+                for (Btn b : btns) if (b.id.equals(kv[0])) { b.customFx = fx; b.customFy = fy; b.customSize = sz; savedCount++; }
             }
         } catch (Exception ignored) { }
     }
@@ -279,6 +429,9 @@ public class PadView extends View {
         getContext().getSharedPreferences(Launcher.PREFS, Context.MODE_PRIVATE).edit()
             .putString(PREF_PAD_CUSTOM, sb.toString())
             .putInt(PREF_PAD_OPACITY, Math.round(opacity * 100)).apply();
+        // Only writer of pad_custom: Cancel/Back never reach here.
+        hasSavedLayout = true; savedCount = btns.length + 2;
+        android.util.Log.i("SOTTRRecomp", "[input] sottr-editor-tabs-v1 saved custom=1 count=" + savedCount);
     }
 
     @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
@@ -371,24 +524,20 @@ public class PadView extends View {
         cv.drawCircle(cx + ax * r * 0.55f, cy - ay * r * 0.55f, r * 0.40f, fill);
     }
 
-    private boolean visible(Btn b) {
-        return shown;
+    /** Editor tabs filter draw + hit together; gameplay is never filtered. */
+    private boolean visible(int i) {
+        return shown && (!editMode || buttonInEditTab(i));
     }
 
     @Override protected void onDraw(Canvas cv) {
         if (editMode) { cv.drawColor(Color.argb(190, 8, 18, 12)); }
-        if (!editMode) {
-            fill.setColor(argb(70, 0, 0, 0));
-            cv.drawRoundRect(toggle, toggle.height() / 2, toggle.height() / 2, fill);
-            small.setTextSize(Math.max(22f, toggle.height() * 0.42f));
-            cv.drawText(shown ? "Touch ✕" : "Touch", toggle.centerX(), toggle.centerY() + small.getTextSize() / 3, small);
-        }
         if (!shown) return;
         stroke.setAlpha(alpha(110)); small.setAlpha(alpha(220));
-        drawStick(cv, stickCx, stickCy, stickR, lx, ly);
-        drawStick(cv, rStickCx, rStickCy, rStickR, rx, ry);
-        for (Btn b : btns) {
-            if (!visible(b)) continue;
+        if (!editMode || stickInEditTab(false)) drawStick(cv, stickCx, stickCy, stickR, lx, ly);
+        if (!editMode || stickInEditTab(true)) drawStick(cv, rStickCx, rStickCy, rStickR, rx, ry);
+        for (int i = 0; i < btns.length; i++) {
+            Btn b = btns[i];
+            if (!visible(i)) continue;
             boolean down = (b.bits != 0 && (held & b.bits) != 0) || (b.vk != 0 && vkDown[b.vk]);
             fill.setColor(down ? argb(130, 255, 255, 255) : argb(46, 0, 0, 0));
             RectF r = b.r;
@@ -443,11 +592,10 @@ public class PadView extends View {
     }
 
     private int hit(float x, float y) {
-        if (toggle.contains(x, y)) return -3;
         if (!shown) return -2;
         int best = -2; float bestDist = Float.MAX_VALUE;
         for (int i = 0; i < btns.length; i++) {
-            if (!visible(btns[i])) continue;
+            if (!visible(i)) continue;
             RectF r = new RectF(btns[i].r);
             r.inset(-r.width() * 0.30f, -r.height() * 0.30f);
             if (!r.contains(x, y)) continue;
@@ -460,8 +608,8 @@ public class PadView extends View {
         float lDist = dx * dx + dy * dy;
         float rdx = x - rStickCx, rdy = y - rStickCy;
         float rDist = rdx * rdx + rdy * rdy;
-        boolean lHit = lDist < stickR * stickR * 2.1f;
-        boolean rHit = rDist < rStickR * rStickR * 2.1f;
+        boolean lHit = (!editMode || stickInEditTab(false)) && lDist < stickR * stickR * 2.1f;
+        boolean rHit = (!editMode || stickInEditTab(true)) && rDist < rStickR * rStickR * 2.1f;
         if (lHit && rHit) return lDist <= rDist ? -1 : -4;
         if (rHit) return -4;
         if (lHit) return -1;
@@ -474,9 +622,8 @@ public class PadView extends View {
         switch (a) {
         case MotionEvent.ACTION_DOWN: case MotionEvent.ACTION_POINTER_DOWN: {
             int h = hit(e.getX(idx), e.getY(idx));
-            if (!shown && h != -3) return false;
+            if (!shown) return false;
             if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
-            if (h == -3) { shown = !shown; release(); invalidate(); return true; }
             owner.put(id, h);
             if (h == -2) { rsX0 = lookX = e.getX(idx); rsY0 = lookY = e.getY(idx); rsT0 = e.getEventTime(); rsMoved = false; }
             recompute();
@@ -506,15 +653,25 @@ public class PadView extends View {
 
     private boolean editTouch(MotionEvent e, int a, int idx) {
         if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
-        if (e.getPointerCount() == 2) {
+        if (e.getPointerCount() >= 2) {
+            if (e.getPointerCount() > 2) {
+                // A third finger used to fall through to the one-finger
+                // drag below with pointer 0 and jump the selection.
+                dragActive = false; pinchActive = false; pinchDist = 0;
+                return true;
+            }
             float d = (float) Math.hypot(e.getX(0) - e.getX(1), e.getY(0) - e.getY(1));
-            if (a == MotionEvent.ACTION_POINTER_DOWN) pinchDist = d;
-            else if (a == MotionEvent.ACTION_POINTER_UP) {
+            if (a == MotionEvent.ACTION_POINTER_DOWN) {
+                // Pinch only if the first finger started on a control:
+                // before, pinching empty space resized the selection.
+                pinchActive = dragActive && d > 0;
+                pinchDist = pinchActive ? d : 0;
+            } else if (a == MotionEvent.ACTION_POINTER_UP || a == MotionEvent.ACTION_CANCEL) {
                 // Pinch ended: remaining finger must not resume the old
                 // drag snapshot (it would jump the selected element).
-                pinchDist = 0; dragActive = false;
-            }
-            else if (a == MotionEvent.ACTION_MOVE && pinchDist > 0) {
+                // It stays inert until lifted and touched again.
+                pinchActive = false; pinchDist = 0; dragActive = false;
+            } else if (a == MotionEvent.ACTION_MOVE && pinchActive && pinchDist > 0 && d > 0) {
                 adjustSelectedSize(d / pinchDist); pinchDist = d;
             }
             return true;
@@ -523,18 +680,26 @@ public class PadView extends View {
         if (a == MotionEvent.ACTION_DOWN) {
             int h = hit(x, y);
             dragActive = (h >= 0 || h == -1 || h == -4);
-            if (h == -3) return true;
-            if (h >= 0) selected = h;
-            else if (h == -1 || h == -4) selected = h;
+            pinchActive = false; pinchDist = 0;
+            // Empty space (or a control this tab hides): no selection
+            // change, no drag, and no pinch from this touch.
+            if (!dragActive) return true;
+            selected = h;
             // Snapshot every centre; the drag applies one shared delta.
             dragStartX = x; dragStartY = y;
             snapStickX = stickCx; snapStickY = stickCy; snapRStickX = rStickCx; snapRStickY = rStickCy;
             for (int i = 0; i < btns.length; i++) { snapX[i] = btns[i].r.centerX(); snapY[i] = btns[i].r.centerY(); }
+            snapBounds.set(selectedBounds());
             invalidate();
         } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
-            dragActive = false; pinchDist = 0;
+            dragActive = false; pinchActive = false; pinchDist = 0;
         } else if (a == MotionEvent.ACTION_MOVE && dragActive) {
             float dx = x - dragStartX, dy = y - dragStartY;
+            // Clamp the shared delta by the whole visual bounds, so a
+            // stick/button/D-pad group stops fully on screen and the
+            // D-pad cross keeps its shape at every edge.
+            dx += shiftToFit(snapBounds.left + dx, snapBounds.right + dx, lastW);
+            dy += shiftToFit(snapBounds.top + dy, snapBounds.bottom + dy, lastH);
             if (selected == -4) {
                 rStickFx = clamp01((snapRStickX + dx) / lastW);
                 rStickFy = clamp01((snapRStickY + dy) / lastH);

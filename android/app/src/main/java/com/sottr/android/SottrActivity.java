@@ -53,21 +53,58 @@ public class SottrActivity extends SDLActivity {
     private final InputManager.InputDeviceListener gamepadListener = new InputManager.InputDeviceListener() {
         @Override public void onInputDeviceAdded(int deviceId) {
             InputDevice d = InputDevice.getDevice(deviceId);
-            if (!PadView.isRealGamepad(d)) return;
-            String name = PadView.gamepadName(d);
-            if (name == null) name = getString(R.string.gamepad_generic);
-            knownPads.put(deviceId, name);
-            if ("auto".equals(touchMode) && padView != null) padView.hideForGamepad();
-            showPadPopup(getString(R.string.gamepad_connected, name));
+            // Notification unchanged (uinput-xiaomi included); visibility
+            // is classified separately in PadView.hidesTouch().
+            if (PadView.isRealGamepad(d)) {
+                String name = PadView.gamepadName(d);
+                if (name == null) name = getString(R.string.gamepad_generic);
+                knownPads.put(deviceId, name);
+                showPadPopup(getString(R.string.gamepad_connected, name));
+            }
+            refreshTouchVisibility("device-added-" + deviceId);
         }
         @Override public void onInputDeviceRemoved(int deviceId) {
             String name = knownPads.remove(deviceId);
-            if (name == null) return;
-            if (PadView.realGamepads().isEmpty() && padView != null) padView.showForNoGamepad();
-            showPadPopup(getString(R.string.gamepad_disconnected, name));
+            if (name != null) showPadPopup(getString(R.string.gamepad_disconnected, name));
+            refreshTouchVisibility("device-removed-" + deviceId);
         }
-        @Override public void onInputDeviceChanged(int deviceId) { }
+        @Override public void onInputDeviceChanged(int deviceId) {
+            refreshTouchVisibility("device-changed-" + deviceId);
+        }
     };
+    private final Runnable touchStartupConfirm = () -> refreshTouchVisibility("startup-confirm");
+
+    private void touchLog(String s) {
+        android.util.Log.i("SOTTRRecomp", s);
+        try { nativeTouchLog(s); } catch (Throwable ignored) { }
+    }
+
+    /** touch-gamepad-hide-v1: event-driven, no polling. Touch always
+     *  on from start; hide only while a real external pad is present,
+     *  restore on disconnect. HUD/notification stay. */
+    private void refreshTouchVisibility(String why) {
+        if (padView == null) return;
+        int externalPads = 0;
+        for (InputDevice d : PadView.touchVisibilityCandidates()) {
+            if (PadView.hidesTouch(d)) externalPads++;
+            touchLog("[touch] touch-gamepad-hide-v1 device " + PadView.touchDeviceDiagnostic(d)
+                    + " reason=" + why);
+        }
+        padView.setHiddenForGamepad(externalPads > 0, why);
+        touchLog("[touch] touch-gamepad-hide-v1 decision reason=" + why
+                + " external-pads=" + externalPads
+                + " touch=" + (externalPads > 0 ? "hidden" : "visible"));
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        refreshTouchVisibility("resume");
+    }
+
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) refreshTouchVisibility("focus-gained");
+    }
 
     /** Gamepad connected/disconnected name popup, top-right under the HUD pill. */
     private void showPadPopup(String text) {
@@ -92,7 +129,9 @@ public class SottrActivity extends SDLActivity {
                     return;
                 }
                 long comp = st[0], cached = st[1];
-                if (comp > 0) {
+                if (st.length >= 6 && st[4] > 0 && st[5] == 0) {
+                    bootSubView.setText(getString(R.string.boot_aot_compiling, st[3], st[4]));
+                } else if (comp > 0) {
                     bootSubView.setText(getString(R.string.boot_jit_compiling, comp, cached));
                 } else if (cached > 0) {
                     bootSubView.setText(getString(R.string.boot_jit_cached, cached));
@@ -106,53 +145,10 @@ public class SottrActivity extends SDLActivity {
         return new String[] { "SDL3", "main" };
     }
 
-    static boolean hasBundledAot(android.content.Context ctx) {
-        try {
-            String[] list = ctx.getAssets().list("aot");
-            if (list != null) {
-                for (String f : list) {
-                    if (f != null && f.endsWith(".bin")) return true;
-                }
-            }
-        } catch (Throwable ignored) { }
-        return false;
-    }
-
-    static void seedBundledAotCache(android.content.Context ctx, File cacheDir) {
-        if (ctx == null || cacheDir == null) return;
-        try {
-            String[] list = ctx.getAssets().list("aot");
-            if (list == null || list.length == 0) return;
-            if (!cacheDir.exists()) cacheDir.mkdirs();
-            byte[] buf = new byte[262144];
-            for (String name : list) {
-                if (name == null || !name.endsWith(".bin")) continue;
-                File out = new File(cacheDir, name);
-                long assetLen = -1;
-                try (android.content.res.AssetFileDescriptor afd = ctx.getAssets().openFd("aot/" + name)) {
-                    assetLen = afd.getLength();
-                } catch (Throwable ignored) { }
-                if (out.exists() && assetLen > 0 && out.length() >= assetLen) continue;
-                File tmp = new File(cacheDir, name + ".tmp");
-                try (InputStream is = ctx.getAssets().open("aot/" + name);
-                     FileOutputStream fos = new FileOutputStream(tmp)) {
-                    int n;
-                    while ((n = is.read(buf)) > 0) fos.write(buf, 0, n);
-                }
-                if (out.exists()) out.delete();
-                if (tmp.renameTo(out)) {
-                }
-            }
-        } catch (Throwable t) {
-            Log.w("SOTTRRecomp", "seedBundledAotCache failed: " + t);
-        }
-    }
-
     @Override protected String[] getArguments() {
         String g = getIntent() != null ? getIntent().getStringExtra("game_dir") : null;
         String u = getIntent() != null ? getIntent().getStringExtra("user_dir") : null;
         String userPath = u != null ? u : Launcher.userDir(this).getAbsolutePath();
-        seedBundledAotCache(this, new File(userPath, "jit_cache"));
         return new String[] {
             g != null ? g : Launcher.gameDir(this).getAbsolutePath(),
             userPath
@@ -163,6 +159,7 @@ public class SottrActivity extends SDLActivity {
     static native void nativeTap(float x, float y);
     static native void nativeLook(float dx, float dy);
     static native void nativeKey(int vk, boolean down);
+    static native void nativeTouchLog(String line);
     static native int nativeInputContext();
     static native void nativeMouseButton(int btn, boolean down);
     static native long[] nativeBootStats();
@@ -276,10 +273,15 @@ public class SottrActivity extends SDLActivity {
                 String first = knownPads.values().iterator().next();
                 padHandler.postDelayed(() -> showPadPopup(getString(R.string.gamepad_connected, first)), 900);
             }
+            refreshTouchVisibility("startup");
+            padHandler.postDelayed(touchStartupConfirm, 2500);
         }
 
-        /* Accessible saves in Android/media/<pkg>/saves */
-        String saveDir = (in != null && in.hasExtra("save_dir")) ? in.getStringExtra("save_dir") : Launcher.saveDir(this).getAbsolutePath();
+        /* saves=private-v1: app-private filesDir/saves (data/data), never
+         * Android/media FUSE. Always the private dir, even if an old
+         * intent extra says otherwise; migration must be finished first. */
+        Launcher.migrateSavesToPrivate(this);
+        String saveDir = Launcher.saveDir(this).getAbsolutePath();
         nativeSetenv("W64_SAVEDIR", saveDir);
 
         /* Graphics preset & FPS cap */
@@ -383,21 +385,10 @@ public class SottrActivity extends SDLActivity {
             else if (event.getAction() == KeyEvent.ACTION_UP) nativeKey(0x1B /* VK_ESCAPE */, false);
             return true;
         }
-        if ("auto".equals(touchMode) && padView != null && event.getDeviceId() > 0
-                && kc != KeyEvent.KEYCODE_VOLUME_UP && kc != KeyEvent.KEYCODE_VOLUME_DOWN && kc != KeyEvent.KEYCODE_VOLUME_MUTE) {
-            if (PadView.isRealGamepad(event.getDevice())) {
-                padView.hideForGamepad();
-            }
-        }
         return super.dispatchKeyEvent(event);
     }
 
     @Override public boolean dispatchGenericMotionEvent(MotionEvent event) {
-        if ("auto".equals(touchMode) && padView != null && event.getDeviceId() > 0
-                && (event.getSource() & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
-                && PadView.isRealGamepad(event.getDevice())) {
-            padView.hideForGamepad();
-        }
         return super.dispatchGenericMotionEvent(event);
     }
 

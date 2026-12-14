@@ -11,6 +11,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.hardware.input.InputManager;
 import android.view.Gravity;
 import android.view.InputDevice;
+import android.view.KeyEvent;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.net.Uri;
@@ -96,6 +97,8 @@ public class Launcher extends Activity {
     private Button gfxScaleBtn, gfxTexBtn, gfxShadowBtn, gfxContactBtn, gfxAoBtn, gfxAaBtn,
             gfxAnisoBtn, gfxCasBtn, gfxVolBtn, gfxTessBtn, gfxSsrBtn, gfxLodBtn, zeroFgBtn;
     private Button gamepadBtn, padCustomizeBtn, padPopupBtn, resetPadBtn;
+    private View padEditorRoot; // non-null only while the controller editor is open
+    private Object padEditorBackCallback; // OnBackInvokedCallback (API 33+), editor only
     private InputManager inputManager;
     private final InputManager.InputDeviceListener gamepadListener = new InputManager.InputDeviceListener() {
         @Override public void onInputDeviceAdded(int deviceId) { updateGamepadButton(); }
@@ -173,24 +176,118 @@ public class Launcher extends Activity {
         return bestImportDir(a);
     }
 
-    /** Accessible save directory in Android/media/<pkg>/saves with .nomedia (falls back to userDir/steam_saves). */
-    @SuppressWarnings("deprecation")
+    /** saves=private-v1: real app-private internal storage (data/data),
+     *  NOT Android/media FUSE. User 2026-12-15: SOTTR also freezes on
+     *  Continue/New Game, same as ROTTR did before CI30 (main thread in
+     *  Steam RemoteStorage #19 doing directory work on the media saves
+     *  folder; SOTTR also probes Documents saveN.dat there). Saves,
+     *  profile, Documents routing (W64_SAVEDIR in k32_file.c) and Steam
+     *  RemoteStorage all live here now; existing saves are migrated once
+     *  (migrateSavesToPrivate) and the originals stay untouched as
+     *  backup. In-place updates keep this directory; uninstalling the
+     *  app deletes it. Clear JIT Cache only touches userDir caches,
+     *  never this. Logs still export to Download. */
     static File saveDir(Activity a) {
+        File s = new File(a.getFilesDir(), "saves");
+        s.mkdirs();
+        return s;
+    }
+
+    /** Every place a previous SOTTR build may have written saves:
+     *  Android/media/<pkg>/saves on every volume (v1.0.3), the
+     *  userDir/steam_saves fallback, and the old un-routed Documents
+     *  tree under userDir. */
+    @SuppressWarnings("deprecation")
+    private static List<File> legacySaveDirs(Activity a) {
+        List<File> out = new ArrayList<>();
         File[] media = a.getExternalMediaDirs();
-        if (media != null && media.length > 0 && media[0] != null
-                && Environment.MEDIA_MOUNTED.equals(Environment.getExternalStorageState(media[0]))) {
-            File s = new File(media[0], "saves");
-            s.mkdirs();
-            try { new File(media[0], ".nomedia").createNewFile(); } catch (Exception ignored) { }
-            return s;
+        if (media != null) for (File m : media) if (m != null) out.add(new File(m, "saves"));
+        out.add(new File(userDir(a), "steam_saves"));
+        out.add(new File(userDir(a), "C/Users/Player/Documents/Shadow of the Tomb Raider"));
+        return out;
+    }
+
+    /* One-time saves migration, adapted from ROTTR CI30 (device-proven:
+     *  copied=4 failed=0, no freeze after). Kicked off-thread from
+     *  refresh() so a slow FUSE listing cannot hang the launcher;
+     *  startGame()/SottrActivity call the synchronized migration
+     *  directly, which waits for that worker, so the game never starts
+     *  before migration finished. Newest mtime wins, an empty file
+     *  never replaces a real one, a newer private save is never
+     *  overwritten by an older media copy, originals are left
+     *  untouched, and the marker is only written when nothing failed
+     *  (otherwise the next launch retries). */
+    private static volatile boolean saveMigrationKicked;
+
+    private void migrateLegacySaves() {
+        if (saveMigrationKicked || new File(getFilesDir(), ".saves_private_v1").exists()) return;
+        saveMigrationKicked = true;
+        new Thread(() -> migrateSavesToPrivate(this), "save-migration").start();
+    }
+
+    static synchronized void migrateSavesToPrivate(Activity a) {
+        File marker = new File(a.getFilesDir(), ".saves_private_v1");
+        if (marker.exists()) return;
+        long t0 = System.currentTimeMillis();
+        int[] counts = new int[3]; // copied, kept-newer, failed
+        File dst = saveDir(a);
+        for (File src : legacySaveDirs(a)) {
+            if (src.getAbsolutePath().equals(dst.getAbsolutePath())) continue;
+            migrateTree(src, dst, 0, counts);
         }
-        File fallback = new File(userDir(a), "steam_saves");
-        fallback.mkdirs();
-        return fallback;
+        String report = "saves=private-v1 copied=" + counts[0] + " kept-newer=" + counts[1]
+                + " failed=" + counts[2] + " took=" + (System.currentTimeMillis() - t0)
+                + "ms dst=" + dst.getAbsolutePath() + " (originals untouched)";
+        android.util.Log.i("SOTTRRecomp", "[saves] " + report);
+        try {
+            java.nio.file.Files.write(new File(a.getFilesDir(), ".saves_private_v1_report").toPath(),
+                    report.getBytes(StandardCharsets.UTF_8));
+            if (counts[2] == 0) {
+                java.nio.file.Files.write(marker.toPath(), report.getBytes(StandardCharsets.UTF_8));
+            }
+        } catch (Exception e) {
+            android.util.Log.w("SOTTRRecomp", "[saves] migration marker write failed: " + e);
+        }
+    }
+
+    private static void migrateTree(File src, File dst, int depth, int[] counts) {
+        if (src == null || depth > 4) return;
+        File[] kids = src.listFiles();
+        if (kids == null) return;
+        for (File k : kids) {
+            if (k.isDirectory()) { migrateTree(k, new File(dst, k.getName()), depth + 1, counts); continue; }
+            if (!k.isFile() || k.length() <= 0 || ".nomedia".equals(k.getName())) continue;
+            File d = new File(dst, k.getName());
+            if (!d.exists()) { // FUSE is case-insensitive, private storage is not
+                File[] have = dst.listFiles();
+                if (have != null) for (File h : have)
+                    if (h.getName().equalsIgnoreCase(k.getName())) { d = h; break; }
+            }
+            if (d.isFile() && d.length() > 0 && d.lastModified() >= k.lastModified()) {
+                counts[1]++;
+                continue;
+            }
+            try {
+                dst.mkdirs();
+                File tmp = new File(dst, k.getName() + ".migrating");
+                java.nio.file.Files.copy(k.toPath(), tmp.toPath(),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                if (tmp.length() != k.length()) { tmp.delete(); counts[2]++; continue; }
+                tmp.setLastModified(k.lastModified());
+                java.nio.file.Files.move(tmp.toPath(), d.toPath(),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                d.setLastModified(k.lastModified());
+                counts[0]++;
+            } catch (Exception e) {
+                counts[2]++;
+                android.util.Log.w("SOTTRRecomp", "[saves] migrate failed " + k + " -> " + d + ": " + e);
+            }
+        }
     }
 
     static File userDir(Activity a) { return new File(a.getExternalFilesDir(null), "user"); }
     static File jitCacheDir(Activity a) { return new File(userDir(a), "jit_cache"); }
+    static File aotCacheDir(Activity a) { return new File(userDir(a), "aot_cache"); }
 
     private int dp(int v) { return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()); }
 
@@ -370,7 +467,7 @@ public class Launcher extends Activity {
     private void updateJitCacheButton() {
         if (clearJitBtn == null) return;
         File u = userDir(this);
-        long bytes = dirSize(jitCacheDir(this))
+        long bytes = dirSize(aotCacheDir(this)) + dirSize(jitCacheDir(this))
                 + dirSize(new File(u, "dxvk_cache"))
                 + dirSize(new File(u, "mesa_cache"))
                 + dirSize(new File(getCacheDir(), "mesa_cache"))
@@ -397,10 +494,10 @@ public class Launcher extends Activity {
     private void appendDiagnosticHeader(StringBuilder sb) {
         SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
         sb.append("=== Shadow of the Tomb Raider Android Diagnostic Header ===\n");
-        boolean hasAot = SottrActivity.hasBundledAot(this);
         sb.append("App: v").append(BuildConfig.VERSION_NAME)
           .append(" (code ").append(BuildConfig.VERSION_CODE)
-          .append(hasAot ? ", ARM64 AOT + Lazy JIT sottrjit-v4" : (BuildConfig.LAZY_JIT ? ", Lazy JIT sottrjit-v4" : ", AOT")).append(")\n");
+          .append(", on-device AOT aot=on-device-v1 sottrjit-v7 sync-transition-v1 code-l1=8192 com-cache=512 hud=5ms registry=loaded)").append(")
+");
         sb.append("Device: ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL)
           .append(" (Android ").append(Build.VERSION.RELEASE).append(" / API ").append(Build.VERSION.SDK_INT);
         if (Build.VERSION.SDK_INT >= 31 && Build.SOC_MODEL != null && !Build.SOC_MODEL.isEmpty()) {
@@ -426,6 +523,9 @@ public class Launcher extends Activity {
             if (!gpuModel.isEmpty()) sb.append("GPU: ").append(gpuModel).append('\n');
         }
         sb.append("GameDir: ").append(gameDir(this).getAbsolutePath()).append('\n');
+        sb.append("Saves: saves=private-v1 ").append(saveDir(this).getAbsolutePath()).append('\n');
+        String mig = readSmallFile(new File(getFilesDir(), ".saves_private_v1_report"));
+        sb.append("SaveMigration: ").append(mig.isEmpty() ? "(not run yet)" : mig).append('\n');
         sb.append("=================================================\n");
     }
 
@@ -944,6 +1044,7 @@ public class Launcher extends Activity {
         if (BuildConfig.LAZY_JIT) {
             clearJitBtn = featureButton(0, v -> {
                 File u = userDir(this);
+                deleteRecursive(aotCacheDir(this));
                 deleteRecursive(jitCacheDir(this));
                 deleteRecursive(new File(u, "dxvk_cache"));
                 deleteRecursive(new File(u, "mesa_cache"));
@@ -1142,6 +1243,7 @@ public class Launcher extends Activity {
     };
 
     private void refresh() {
+        migrateLegacySaves();
         File target = bestImportDir(this);
         String targetKind = getString(isSdCard(this, target) ? R.string.status_source_sdcard : R.string.status_source_internal);
         File obb = getObbDir();
@@ -1222,6 +1324,7 @@ public class Launcher extends Activity {
     }
 
     private void startGame() {
+        migrateSavesToPrivate(this); // waits for the refresh() worker if running
         SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
         Intent i = new Intent(this, SottrActivity.class);
         i.putExtra("game_dir", gameDir(this).getAbsolutePath());
@@ -1279,9 +1382,18 @@ public class Launcher extends Activity {
     }
 
 
-    /** Full on-screen controller customization: drag any button/stick anywhere,
-     *  pinch or +/- to resize the selected one, opacity slider, reset, save. */
+    /** sottr-editor-tabs-v1: ROTTR-style GAME / AIM / WEAPON / NAV
+     *  editor tabs over SOTTR's one Layout A overlay (editor-only
+     *  filters, one shared saved position/size per control; gameplay
+     *  is never filtered). Drag any shown button/stick, pinch or -/+
+     *  resize the selected one, slider = opacity. Reset resets only
+     *  this working copy, Save is the only writer, and Cancel / Back
+     *  discard without touching the saved layout. The editor is its
+     *  own PadView forced visible by setEditMode, so a connected
+     *  gamepad never hides it (the gamepad listener only relabels a
+     *  launcher button; PadView.setHiddenForGamepad keeps editors up). */
     private void openPadEditor() {
+        if (padEditorRoot != null) return;
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.argb(255, 8, 18, 12));
         PadView editor = new PadView(this, "on", 1f);
@@ -1291,14 +1403,23 @@ public class Launcher extends Activity {
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(dp(8), dp(2), dp(8), dp(2));
+        bar.setPadding(dp(6), dp(2), dp(6), dp(2));
         bar.setBackgroundColor(Color.argb(220, 10, 24, 16));
-        TextView title = new TextView(this);
-        title.setText(R.string.pad_editor_title);
-        title.setTextColor(CREAM);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        bar.addView(title);
+        // State tabs, in PadView EDIT_* order.
+        int[] tabLabels = {R.string.pad_editor_tab_game, R.string.pad_editor_tab_aim,
+                R.string.pad_editor_tab_weapon, R.string.pad_editor_tab_nav};
+        Button[] tabs = new Button[tabLabels.length];
+        for (int i = 0; i < tabs.length; i++) {
+            final int tab = i;
+            Button b = padEditorButton(getString(tabLabels[i]));
+            stylePadEditorTab(b, i == PadView.EDIT_GAME);
+            b.setOnClickListener(v -> {
+                editor.setEditTab(tab);
+                for (int j = 0; j < tabs.length; j++) stylePadEditorTab(tabs[j], j == tab);
+            });
+            tabs[i] = b;
+            bar.addView(b);
+        }
         android.widget.SeekBar opacity = new android.widget.SeekBar(this);
         opacity.setMax(80); // 20..100%
         opacity.setProgress(Math.round(editor.getOpacity() * 100) - 20);
@@ -1309,41 +1430,117 @@ public class Launcher extends Activity {
             @Override public void onStartTrackingTouch(android.widget.SeekBar sb) { }
             @Override public void onStopTrackingTouch(android.widget.SeekBar sb) { }
         });
-        bar.addView(opacity, new LinearLayout.LayoutParams(dp(90), ViewGroup.LayoutParams.WRAP_CONTENT));
-        Button smaller = new Button(this); smaller.setText("−");
-        smaller.setMinWidth(0); smaller.setMinimumWidth(0); smaller.setPadding(dp(10), 0, dp(10), 0);
+        // The slider takes whatever width the buttons leave, so the
+        // bar fits the phone in English and in German alike.
+        bar.addView(opacity, new LinearLayout.LayoutParams(0, dp(36), 1f));
+        Button smaller = padEditorButton("−");
         smaller.setOnClickListener(v -> editor.adjustSelectedSize(0.9f));
         bar.addView(smaller);
-        Button bigger = new Button(this); bigger.setText("+");
-        bigger.setMinWidth(0); bigger.setMinimumWidth(0); bigger.setPadding(dp(10), 0, dp(10), 0);
+        Button bigger = padEditorButton("+");
         bigger.setOnClickListener(v -> editor.adjustSelectedSize(1.1f));
         bar.addView(bigger);
-        Button reset = new Button(this); reset.setText(R.string.btn_pad_editor_reset);
-        reset.setMinWidth(0); reset.setMinimumWidth(0); reset.setPadding(dp(8), 0, dp(8), 0); reset.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        Button reset = padEditorButton(getString(R.string.btn_pad_editor_reset));
         reset.setOnClickListener(v -> { editor.resetCustom(); opacity.setProgress(80); });
         bar.addView(reset);
-        Button cancel = new Button(this); cancel.setText(R.string.btn_pad_editor_cancel);
-        cancel.setMinWidth(0); cancel.setMinimumWidth(0); cancel.setPadding(dp(8), 0, dp(8), 0); cancel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        Button cancel = padEditorButton(getString(R.string.btn_pad_editor_cancel));
         bar.addView(cancel);
-        Button done = new Button(this); done.setText(R.string.btn_pad_editor_done);
-        done.setMinWidth(0); done.setMinimumWidth(0); done.setPadding(dp(8), 0, dp(8), 0); done.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        Button done = padEditorButton(getString(R.string.btn_pad_editor_done));
         bar.addView(done);
-        // Compact bar centred at the top, clear of the LB/LT and
-        // RB/RT shoulders in the corners (full-width bar covered them).
-        FrameLayout.LayoutParams barLp = new FrameLayout.LayoutParams(
+        // Hint under the bar, touch-transparent so controls under it
+        // still drag. The bar itself is one 40dp row at the very top
+        // (bottom 42dp): the default LB/LT and RB/RT shoulder
+        // rectangles start well below it, so it never covers them.
+        TextView hint = new TextView(this);
+        hint.setText(R.string.pad_editor_title);
+        hint.setTextColor(CREAM_DIM);
+        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        hint.setSingleLine(true);
+        hint.setClickable(false);
+        hint.setFocusable(false);
+        FrameLayout.LayoutParams hintLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-        barLp.topMargin = dp(4);
+        hintLp.topMargin = dp(43);
+        root.addView(hint, hintLp);
+        int barWidth = Math.min(dp(700), getResources().getDisplayMetrics().widthPixels - dp(12));
+        FrameLayout.LayoutParams barLp = new FrameLayout.LayoutParams(
+                barWidth, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        barLp.topMargin = dp(2);
         root.addView(bar, barLp);
         ViewGroup content = findViewById(android.R.id.content);
         content.addView(root, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        cancel.setOnClickListener(v -> content.removeView(root));
+        padEditorRoot = root;
+        if (Build.VERSION.SDK_INT >= 33) {
+            // Predictive Back (targetSdk 35) may not dispatch
+            // KEYCODE_BACK at all; this closes without saving too.
+            android.window.OnBackInvokedCallback cb = this::closePadEditor;
+            padEditorBackCallback = cb;
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb);
+        }
+        cancel.setOnClickListener(v -> closePadEditor());
         done.setOnClickListener(v -> {
             editor.saveCustom();
-            content.removeView(root);
+            closePadEditor();
             showStatus(R.string.pad_editor_saved);
         });
+    }
+
+    private Button padEditorButton(CharSequence text) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setSingleLine(true);
+        b.setMinWidth(0); b.setMinimumWidth(0);
+        b.setMinHeight(0); b.setMinimumHeight(0);
+        b.setPadding(dp(6), 0, dp(6), 0);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setTextColor(CREAM);
+        b.setBackground(rounded(Color.argb(165, 16, 18, 14), Color.argb(120, 232, 178, 84), 8));
+        b.setStateListAnimator(null);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
+        lp.setMargins(dp(1), 0, dp(1), 0);
+        b.setLayoutParams(lp);
+        return b;
+    }
+
+    private void stylePadEditorTab(Button b, boolean selected) {
+        b.setTextColor(selected ? GOLD : CREAM_DIM);
+        b.setBackground(selected
+                ? rounded(Color.argb(140, 70, 52, 24), Color.argb(235, 232, 178, 84), 8)
+                : rounded(Color.argb(165, 16, 18, 14), Color.argb(120, 232, 178, 84), 8));
+    }
+
+    /** Close the editor without writing anything (Save writes first). */
+    private void closePadEditor() {
+        if (padEditorRoot == null) return;
+        ViewGroup content = findViewById(android.R.id.content);
+        if (content != null) content.removeView(padEditorRoot);
+        padEditorRoot = null;
+        if (Build.VERSION.SDK_INT >= 33 && padEditorBackCallback != null) {
+            getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(
+                    (android.window.OnBackInvokedCallback) padEditorBackCallback);
+        }
+        padEditorBackCallback = null;
+    }
+
+    @Override public boolean dispatchKeyEvent(KeyEvent e) {
+        if (padEditorRoot != null) {
+            int code = e.getKeyCode();
+            if (code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_ESCAPE
+                    || code == KeyEvent.KEYCODE_BUTTON_B) {
+                // Back / gamepad B discards, like Cancel. On down, and
+                // consumed, so the matching up cannot also leave the app.
+                if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0)
+                    closePadEditor();
+                return true;
+            }
+        }
+        return super.dispatchKeyEvent(e);
     }
 
     private void pickFolder() {

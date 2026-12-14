@@ -9,6 +9,7 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include "steam_snapshot.h"
 
 static void steam_save_dir(char *dir, size_t cap)
 {
@@ -18,7 +19,40 @@ static void steam_save_dir(char *dir, size_t cap)
     } else {
         snprintf(dir, cap, "%s/steam_saves", w64_userdir[0] ? w64_userdir : ".");
     }
-    mkdir(dir, 0777);
+    /* Once per process, not per Steam call: this used to run mkdir on the
+     * saves dir on the main thread inside every RemoteStorage method.
+     * The snapshot worker re-mkdirs off-thread on every scan. */
+    static int mkdir_done;
+    if (!__atomic_load_n(&mkdir_done, __ATOMIC_RELAXED))
+        if (mkdir(dir, 0777) == 0 || errno == EEXIST)
+            __atomic_store_n(&mkdir_done, 1, __ATOMIC_RELAXED);
+}
+
+/* ---- RemoteStorage enumeration snapshot (steam_snapshot.h) ----
+ * Continue/New Game freeze class: main thread doing saves-directory
+ * work at click time. One prewarmed off-thread snapshot now answers
+ * #13/#14/#15/#16/#18/#19 from memory. Saves are app-private
+ * (saves=private-v1) as well; both fixes, same as ROTTR CI30. */
+static rs_state_t g_rs = RS_STATE_INIT;
+static void rs_setup(void)
+{
+    char dir[1100];
+    steam_save_dir(dir, sizeof dir);
+    rs_configure(&g_rs, dir, w64_log_error);
+}
+void w64_remote_storage_prewarm(const char *reason)
+{
+    rs_setup();
+    rs_prewarm(&g_rs, reason);
+}
+static void rs_note_call(int k, int64_t start_ms, long long detail)
+{
+    static int seen[24];
+    int64_t ms = rs_now_ms() - start_ms;
+    int first = k >= 0 && k < 24 && !__atomic_exchange_n(&seen[k], 1, __ATOMIC_RELAXED);
+    if (first || ms > 50)
+        w64_log_error("[steam] remote-storage-snapshot-v1 #%d hit entries=%d detail=%lld took=%lldms%s",
+                      k, rs_count(&g_rs), detail, (long long)ms, first ? " (first)" : " SLOW");
 }
 
 /* ---- profile.dat seeding ----
@@ -106,9 +140,11 @@ void w64_seed_profile(void)
         char marker[1400];
         snprintf(marker, sizeof marker, "%s/.profile_fresh_v1", w64_userdir[0] ? w64_userdir : ".");
         if (access(marker, F_OK) != 0) {
-            for (int i = 0; i < 7; i++)
-                if (access(targets[i], F_OK) == 0 && unlink(targets[i]) == 0)
-                    w64_log("[profile] removed seeded profile.dat %s", targets[i]);
+            /* saves=private-v1: do NOT delete any profile copy anymore.
+             * The bundled profile was removed in v1.0.3, so a profile at
+             * any target now is migrated, game-written, or the user's
+             * untouched legacy original - deleting it would destroy a
+             * real profile or the migration backup. Marker only. */
             FILE *m = fopen(marker, "wb"); if (m) fclose(m);
         }
         if (getenv("W64_SEED_PROFILE") == NULL) {
@@ -146,16 +182,12 @@ void w64_seed_profile(void)
         w64_log("[profile] WARNING profile.dat NOT at Documents SteamID path (%s); dialog will show", targets[2]);
 }
 
-static void steam_save_path(const char *rel, char *out, size_t cap)
+static void steam_clean_name(const char *rel, char *clean, size_t cap)
 {
-    char dir[1100];
-    w64_seed_profile(); /* import user profile.dat before first save read */
-    steam_save_dir(dir, sizeof dir);
-    char clean[256];
     size_t j = 0;
     if (rel) {
         while (*rel == '.' || *rel == '/' || *rel == '\\') rel++;
-        for (size_t i = 0; rel[i] && j + 1 < sizeof clean; i++) {
+        for (size_t i = 0; rel[i] && j + 1 < cap; i++) {
             char ch = rel[i];
             if (ch == '/' || ch == '\\') ch = '_';
             if (ch == '.' && i > 0 && rel[i - 1] == '.') continue;
@@ -163,7 +195,17 @@ static void steam_save_path(const char *rel, char *out, size_t cap)
         }
     }
     clean[j] = 0;
-    snprintf(out, cap, "%s/%s", dir, clean[0] ? clean : "unnamed");
+    if (!clean[0]) snprintf(clean, cap, "unnamed");
+}
+
+static void steam_save_path(const char *rel, char *out, size_t cap)
+{
+    char dir[1100];
+    w64_seed_profile(); /* import user profile.dat before first save read */
+    steam_save_dir(dir, sizeof dir);
+    char clean[256];
+    steam_clean_name(rel, clean, sizeof clean);
+    snprintf(out, cap, "%s/%s", dir, clean);
 }
 
 const char *w64_current_hostfn(void);
@@ -567,6 +609,9 @@ static void method(CPU *c)
                 if (fp) {
                     if (sz > 0) fwrite(buf, 1, (size_t)sz, fp);
                     fclose(fp);
+                    rs_setup(); rs_mark_dirty(&g_rs);
+                    { char cn[256]; steam_clean_name(fn, cn, sizeof cn);
+                      rs_note_write(&g_rs, cn, sz, (int64_t)time(NULL)); }
                     r = 1;
                     w64_log("[steam] RemoteStorage FileWrite(%s, %d B) -> ok", fn, sz);
                 }
@@ -599,6 +644,9 @@ static void method(CPU *c)
                     fclose(fp);
                     if (wn == sz && rename(tmp, sp) == 0) er = 1; /* k_EResultOK */
                     else unlink(tmp);
+                    if (er == 1) { rs_setup(); rs_mark_dirty(&g_rs);
+                                   char cn[256]; steam_clean_name(fn, cn, sizeof cn);
+                                   rs_note_write(&g_rs, cn, sz, (int64_t)time(NULL)); }
                 }
             }
             r = apicall_add(1, er, 0, sz, NULL);
@@ -652,52 +700,53 @@ static void method(CPU *c)
             r = 1;
         } else if (k == 6) { /* FileDelete */
             const char *fn = A(1) ? AS(1) : NULL;
-            if (fn) { steam_save_path(fn, sp, sizeof sp); r = (unlink(sp) == 0) ? 1 : 0; }
-        } else if (k == 13 || k == 14) { /* FileExists / FilePersisted */
+            if (fn) { steam_save_path(fn, sp, sizeof sp); r = (unlink(sp) == 0) ? 1 : 0;
+                      if (r) { rs_setup(); rs_mark_dirty(&g_rs);
+                               char cn[256]; steam_clean_name(fn, cn, sizeof cn);
+                               rs_note_delete(&g_rs, cn); } }
+        } else if (k == 13 || k == 14 || k == 15 || k == 16) {
+            /* FileExists / FilePersisted / GetFileSize / GetFileTimestamp:
+             * snapshot first; direct stat only if no snapshot could be
+             * built at all, never a fake answer. */
             const char *fn = A(1) ? AS(1) : NULL;
-            struct stat st;
-            if (fn) { steam_save_path(fn, sp, sizeof sp); r = (stat(sp, &st) == 0) ? 1 : 0; }
-            if (!dup) w64_log("[steam] RemoteStorage #%d(%s) -> %llu", k, fn ? fn : "(null)", (unsigned long long)r);
-        } else if (k == 15) { /* GetFileSize */
-            const char *fn = A(1) ? AS(1) : NULL;
-            struct stat st;
-            if (fn) { steam_save_path(fn, sp, sizeof sp); r = (stat(sp, &st) == 0) ? (uint64_t)st.st_size : 0; }
-        } else if (k == 16) { /* GetFileTimestamp */
-            const char *fn = A(1) ? AS(1) : NULL;
-            struct stat st;
-            if (fn) { steam_save_path(fn, sp, sizeof sp); r = (stat(sp, &st) == 0) ? (uint64_t)st.st_mtime : 0; }
-        } else if (k == 18) { /* GetFileCount */
-            char dirp[1100];
-            steam_save_dir(dirp, sizeof dirp);
-            DIR *dp = opendir(dirp);
-            int cnt = 0;
-            if (dp) {
-                struct dirent *de;
-                while ((de = readdir(dp)) != NULL) if (de->d_name[0] != '.') cnt++;
-                closedir(dp);
-            }
-            r = (uint64_t)cnt;
-        } else if (k == 19) { /* GetFileNameAndSize(iFile, pnFileSizeInBytes) */
-            static char s_fname[256];
-            int want = AI(1), idx = 0;
-            char dirp[1100];
-            steam_save_dir(dirp, sizeof dirp);
-            DIR *dp = opendir(dirp);
-            if (dp) {
-                struct dirent *de;
-                while ((de = readdir(dp)) != NULL) {
-                    if (de->d_name[0] == '.') continue;
-                    if (idx++ == want) {
-                        snprintf(s_fname, sizeof s_fname, "%s", de->d_name);
-                        char fp2[1400]; struct stat st;
-                        snprintf(fp2, sizeof fp2, "%s/%s", dirp, de->d_name);
-                        if (A(2)) wr32(A(2), (stat(fp2, &st) == 0) ? (uint32_t)st.st_size : 0);
-                        r = (uintptr_t)s_fname;
-                        break;
-                    }
+            int64_t t0 = rs_now_ms();
+            if (fn) {
+                rs_setup();
+                rs_entry_t e;
+                char cn[256]; steam_clean_name(fn, cn, sizeof cn);
+                if (rs_ensure(&g_rs)) {
+                    int found = rs_find(&g_rs, cn, &e) && e.stat_ok;
+                    r = !found ? 0 : (k == 15 ? (uint64_t)e.size
+                                    : k == 16 ? (uint64_t)e.mtime : 1);
+                } else {
+                    struct stat st;
+                    steam_save_path(fn, sp, sizeof sp);
+                    int found = stat(sp, &st) == 0;
+                    r = !found ? 0 : (k == 15 ? (uint64_t)st.st_size
+                                    : k == 16 ? (uint64_t)st.st_mtime : 1);
                 }
-                closedir(dp);
             }
+            rs_note_call(k, t0, (long long)r);
+            if (!dup) w64_log("[steam] RemoteStorage #%d(%s) -> %llu", k, fn ? fn : "(null)", (unsigned long long)r);
+        } else if (k == 18) { /* GetFileCount: snapshot, no directory rescan */
+            int64_t t0 = rs_now_ms();
+            rs_setup();
+            r = rs_ensure(&g_rs) ? (uint64_t)rs_count(&g_rs) : 0;
+            rs_note_call(k, t0, (long long)r);
+        } else if (k == 19) { /* GetFileNameAndSize(iFile, pnFileSizeInBytes) */
+            /* The Continue/New Game freeze method in ROTTR. Now a memory
+             * lookup in the same snapshot #18 counted; no mkdir/opendir/
+             * readdir/stat on the main thread. */
+            static __thread char s_fname[256];
+            int64_t t0 = rs_now_ms();
+            rs_setup();
+            rs_entry_t e;
+            if (rs_ensure(&g_rs) && rs_at(&g_rs, AI(1), &e)) {
+                snprintf(s_fname, sizeof s_fname, "%s", e.name);
+                if (A(2)) wr32(A(2), (uint32_t)e.size);
+                r = (uintptr_t)s_fname;
+            }
+            rs_note_call(k, t0, AI(1));
         } else if (k == 20) { /* GetQuota(pnTotalBytes, pnAvailableBytes) */
             if (A(1)) wr64(A(1), 100ull * 1024 * 1024);
             if (A(2)) wr64(A(2), 100ull * 1024 * 1024);
@@ -730,8 +779,8 @@ static void make_iface(CPU *c, const char *ver)
     RET((uintptr_t)&f->self_vptr);
 }
 
-static void SteamAPI_InitSafe_(CPU *c) { w64_log("[steam] SteamAPI_InitSafe -> %d", steam_fake()); RET(steam_fake() ? 1 : 0); }
-static void SteamAPI_Init_(CPU *c) { w64_log("[steam] SteamAPI_Init -> %d", steam_fake()); RET(steam_fake() ? 1 : 0); }
+static void SteamAPI_InitSafe_(CPU *c) { w64_remote_storage_prewarm("steam-init"); w64_log("[steam] SteamAPI_InitSafe -> %d", steam_fake()); RET(steam_fake() ? 1 : 0); }
+static void SteamAPI_Init_(CPU *c) { w64_remote_storage_prewarm("steam-init"); w64_log("[steam] SteamAPI_Init -> %d", steam_fake()); RET(steam_fake() ? 1 : 0); }
 static void SteamAPI_InitFlat_(CPU *c)
 {
     /* SteamAPI_InitFlat(SteamErrMsg *pOutErrMsg) -> ESteamAPIInitResult (0 = OK, 2 = NoSteamClient) */

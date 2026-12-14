@@ -63,10 +63,10 @@ int w64_native_image(uint64_t va) { if (!g_code_hi) range_init(); return va >= g
 #define KBITS 14
 static struct { uint64_t key; int kind; } g_kinds[1 << KBITS];
 static pthread_mutex_t g_kmu = PTHREAD_MUTEX_INITIALIZER;
-static __thread struct { uint64_t fn; int kind; } t_kcache[64];
+static __thread struct { uint64_t fn; int kind; } t_kcache[512] /* ROTTR CI30: 64 collided among hot COM methods */;
 static int kind_of(CPU *c, uint64_t fn)
 {
-    uint32_t ci = (uint32_t)((fn >> 4) ^ (fn >> 10)) & 63u;
+    uint32_t ci = (uint32_t)((fn >> 4) ^ (fn >> 13)) & 511u;
     if (__builtin_expect(t_kcache[ci].fn == fn, 1)) return t_kcache[ci].kind;
     uint32_t h = (uint32_t)((fn * 0x9E3779B97F4A7C15ull) >> (64 - KBITS));
     for (uint32_t k = 0; k < (1u << KBITS); k++, h = (h + 1) & ((1u << KBITS) - 1)) {
@@ -106,7 +106,7 @@ int w64_native_call_fast_r(uint64_t *r, uint64_t fn)
 {
     if (__builtin_expect(!g_code_hi || fn < g_code_lo || fn >= g_code_hi, 0))
         return 0;
-    uint32_t ci = (uint32_t)((fn >> 4) ^ (fn >> 10)) & 63u;
+    uint32_t ci = (uint32_t)((fn >> 4) ^ (fn >> 13)) & 511u;
     int kind = 0;
     if (__builtin_expect(t_kcache[ci].fn == fn, 1)) {
         kind = t_kcache[ci].kind;

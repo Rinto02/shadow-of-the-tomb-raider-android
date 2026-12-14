@@ -630,7 +630,8 @@ static void srw_lock_x(srw_t *s)
     atomic_fetch_add_explicit(&s->wwait, 1, memory_order_relaxed);
     for (int spin = 0; spin < 64; spin++) {
         z = 0;
-        if (atomic_compare_exchange_weak_explicit(
+        if (atomic_load_explicit(&s->state, memory_order_relaxed) == 0 &&
+            atomic_compare_exchange_weak_explicit(
                 &s->state, &z, SRW_WRITER, memory_order_acquire, memory_order_relaxed)) {
             atomic_fetch_sub_explicit(&s->wwait, 1, memory_order_relaxed);
             return;
@@ -894,6 +895,17 @@ typedef struct {
  * AND 90-thread thundering-herd futex storms on Bionic! */
 static pthread_mutex_t g_multi_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_wcv = PTHREAD_COND_INITIALIZER;
+/* Wait-all rollback calls sem_post_fast/event_set_fast while holding the
+ * non-recursive g_multi_mu; those wakers must broadcast without re-locking
+ * it (ROTTR b4fc245 latent self-deadlock fix, same code here). */
+static __thread int t_holds_multi;
+static inline void multi_wake(void)
+{
+    if (t_holds_multi) { pthread_cond_broadcast(&g_wcv); return; }
+    pthread_mutex_lock(&g_multi_mu);
+    pthread_cond_broadcast(&g_wcv);
+    pthread_mutex_unlock(&g_multi_mu);
+}
 
 static wobj_t *wobj_alloc(int kind)
 {
@@ -914,9 +926,7 @@ static inline void wobj_wake_unlock(wobj_t *o, int32_t count, int all)
         else { for (int32_t i = 0; i < count; i++) pthread_cond_signal(&o->cv); }
     }
     if (__builtin_expect(mw != 0, 0)) {
-        pthread_mutex_lock(&g_multi_mu);
-        pthread_cond_broadcast(&g_wcv);
-        pthread_mutex_unlock(&g_multi_mu);
+        multi_wake();
     }
 }
 
@@ -933,9 +943,7 @@ static inline int32_t sem_post_fast(wobj_t *o, int32_t add)
     if (__builtin_expect(atomic_load_explicit(&o->waiters, memory_order_relaxed) != 0, 0))
         syscall(SYS_futex, (int32_t *)&o->count, FUTEX_WAKE_PRIVATE, add, NULL, NULL, 0);
     if (__builtin_expect(atomic_load_explicit(&o->multi_waiters, memory_order_relaxed) != 0, 0)) {
-        pthread_mutex_lock(&g_multi_mu);
-        pthread_cond_broadcast(&g_wcv);
-        pthread_mutex_unlock(&g_multi_mu);
+        multi_wake();
     }
     return prev;
 }
@@ -1002,6 +1010,7 @@ static inline uint32_t sem_wait_fast(wobj_t *x, uint32_t ms)
 static inline int event_try_take(wobj_t *o)
 {
     if (o->manual) return atomic_load_explicit(&o->signaled, memory_order_acquire) != 0;
+    if (atomic_load_explicit(&o->signaled, memory_order_acquire) == 0) return 0; /* no CAS on a clear event */
     int32_t one = 1;
     return atomic_compare_exchange_strong_explicit(&o->signaled, &one, 0,
                                                    memory_order_acq_rel, memory_order_acquire);
@@ -1010,20 +1019,18 @@ static inline void event_wake(wobj_t *o, int all)
 {
     atomic_thread_fence(memory_order_seq_cst);
     if (__builtin_expect(atomic_load_explicit(&o->waiters, memory_order_relaxed) != 0, 0)) {
-        /* Waiters sleep on ev_gen (see event_wait_fast); also wake the old
-         * signaled word in case anything still sleeps there. */
+        /* Waiters sleep on ev_gen only; nothing futex-waits on signaled. */
         syscall(SYS_futex, (uint32_t *)&o->ev_gen, FUTEX_WAKE_PRIVATE, all ? INT32_MAX : 1, NULL, NULL, 0);
-        syscall(SYS_futex, (int32_t *)&o->signaled, FUTEX_WAKE_PRIVATE, all ? INT32_MAX : 1, NULL, NULL, 0);
     }
     if (__builtin_expect(atomic_load_explicit(&o->multi_waiters, memory_order_relaxed) != 0, 0)) {
-        pthread_mutex_lock(&g_multi_mu);
-        pthread_cond_broadcast(&g_wcv);
-        pthread_mutex_unlock(&g_multi_mu);
+        multi_wake();
     }
 }
 static inline void event_set_fast(wobj_t *o)
 {
-    atomic_store_explicit(&o->signaled, 1, memory_order_release);
+    /* Transition only (ROTTR CI30): a sleeping waiter saw signaled==0
+     * after snapshotting ev_gen, so only the 0->1 set can matter. */
+    if (atomic_exchange_explicit(&o->signaled, 1, memory_order_acq_rel) == 1) return;
     atomic_fetch_add_explicit(&o->ev_gen, 1, memory_order_acq_rel);
     event_wake(o, o->manual);
 }
@@ -1345,6 +1352,7 @@ uint32_t w64_wait_objs(int n, const uint64_t *hs, int all, uint32_t ms)
         pulse0[i] = atomic_load_explicit(&o[i]->pulse_gen, memory_order_acquire);
     uint64_t deadline = wait_deadline(ms);
     pthread_mutex_lock(&g_multi_mu);
+    t_holds_multi = 1;
     for (int i = 0; i < nu; i++) {
         pthread_mutex_lock(&u[i]->mu);
         atomic_fetch_add_explicit(&u[i]->multi_waiters, 1, memory_order_seq_cst);
@@ -1377,7 +1385,9 @@ uint32_t w64_wait_objs(int n, const uint64_t *hs, int all, uint32_t ms)
         }
         if (ms == 0) break;
         for (int i = nu - 1; i >= 0; i--) pthread_mutex_unlock(&u[i]->mu);
+        t_holds_multi = 0; /* condvar wait releases g_multi_mu */
         int r = timed_wait_until(&g_wcv, &g_multi_mu, deadline);
+        t_holds_multi = 1;
         for (int i = 0; i < nu; i++) pthread_mutex_lock(&u[i]->mu);
         if (r == ETIMEDOUT) {
             for (int i = 0; i < n && !all; i++)
@@ -1389,6 +1399,7 @@ uint32_t w64_wait_objs(int n, const uint64_t *hs, int all, uint32_t ms)
         atomic_fetch_sub_explicit(&u[i]->multi_waiters, 1, memory_order_relaxed);
         pthread_mutex_unlock(&u[i]->mu);
     }
+    t_holds_multi = 0;
     pthread_mutex_unlock(&g_multi_mu);
     return res;
 }

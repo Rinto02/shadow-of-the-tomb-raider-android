@@ -1,6 +1,6 @@
-//! Persistent ASLR-safe on-device relocatable JIT code cache (`<userdir>/jit_cache/`).
+//! Persistent ASLR-safe on-device relocatable on-device AOT code cache (`<userdir>/aot_cache/`).
 //!
-//! Format: append-only binary log `<cache_dir>/sottrjit-v1-<arch>-<pe_sha16>.bin`.
+//! Format: append-only binary log `<cache_dir>/sottrjit-v7-<arch>-c<caps>-t<tso>-<pe_sha16>.bin`.
 //! Each record stores the unpatched relocatable machine code + `(offset, helper_id)` table.
 //! On reload, `patch_relocs` fills in current-process helper addresses so cached code is
 //! 100% ASLR-safe across restarts, and truncated tail records are safely ignored.
@@ -14,8 +14,13 @@ use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-pub const CACHE_MAGIC: &[u8; 8] = b"SOTTRJT4";
-pub const CACHE_VERSION: u32 = 4;
+pub const CACHE_MAGIC: &[u8; 8] = b"SOTTRJT7";
+// v7: on-device precompiled AOT (logical-function bounds + complete
+// harvest closure + runtime entry + LDAPR in-memory rewrite), in the new
+// aot_cache dir. The old lazy sottrjit-v4 fragment-bounded cache must
+// never be mistaken for the full AOT set, and no offline/bundled
+// assets/aot file is loaded at runtime at all.
+pub const CACHE_VERSION: u32 = 7;
 pub const RECORD_MAGIC: u32 = 0x5245_4331; // "REC1"
 
 pub const FLAG_EH: u32 = 4;
@@ -188,39 +193,6 @@ fn load_cache_file(
     (header_ok, loaded, valid_len)
 }
 
-/// Find the highest-capability compatible bundled AOT file in `dir`:
-/// `sottrjit-v{CACHE_VERSION}-{arch}-aot-c{aot_caps}-t{tso}-{pe_sha16}.bin`
-/// where `(aot_caps & host_caps) == aot_caps` (so portable `c0` bundles load on all ARM64 devices,
-/// while `c7` bundles load on LSE+FP16+DotProd devices and fall back cleanly on older CPUs).
-fn find_compatible_aot_bundle(
-    dir: &Path,
-    arch: &str,
-    host_caps: u32,
-    tso: u32,
-    pe_sha16: &str,
-) -> Option<PathBuf> {
-    let prefix = format!("sottrjit-v{CACHE_VERSION}-{arch}-aot-c");
-    let suffix = format!("-t{tso}-{pe_sha16}.bin");
-    let mut best: Option<(u32, PathBuf)> = None;
-    if let Ok(entries) = fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let Some(s) = name.to_str() else { continue };
-            if !s.starts_with(&prefix) || !s.ends_with(&suffix) {
-                continue;
-            }
-            let mid = &s[prefix.len()..s.len() - suffix.len()];
-            let Ok(aot_caps) = mid.parse::<u32>() else { continue };
-            if (aot_caps & host_caps) == aot_caps {
-                if best.as_ref().map(|(c, _)| aot_caps.count_ones() >= c.count_ones()).unwrap_or(true) {
-                    best = Some((aot_caps, entry.path()));
-                }
-            }
-        }
-    }
-    best.map(|(_, p)| p)
-}
-
 pub struct DiskCache {
     path: PathBuf,
     writer: Mutex<Option<File>>,
@@ -263,20 +235,10 @@ impl DiskCache {
             }
         }
 
-        // 1. Load optional read-only Self-Build AOT bundle first (if seeded from APK assets/aot/).
-        let aot_loaded = if let Some(aot_path) = find_compatible_aot_bundle(&dir, arch, caps, tso, pe_sha16) {
-            let (_, n, bytes) = load_cache_file(&aot_path, pe_size, arena, nt_table);
-            if n > 0 {
-            }
-            n
-        } else {
-            0
-        };
-
-        // 2. Load mutable Lazy-JIT cache on top (any unharvested functions append here).
+        // Only this phone's own on-device cache: a seeded/offline
+        // "-aot-" bundle in the dir is deliberately never read.
         let path = dir.join(format!("sottrjit-v{CACHE_VERSION}-{arch}-c{caps}-t{tso}-{pe_sha16}.bin"));
-        let (header_ok, jit_loaded, valid_len) = load_cache_file(&path, pe_size, arena, nt_table);
-        let loaded = aot_loaded + jit_loaded;
+        let (header_ok, loaded, valid_len) = load_cache_file(&path, pe_size, arena, nt_table);
 
         let writer = if header_ok {
             let mut f = OpenOptions::new().read(true).write(true).open(&path).ok();
@@ -349,54 +311,34 @@ mod tests {
     use crate::lower::CompiledCode;
 
     #[test]
-    fn aot_bundle_caps_compat_and_lazy_overlay() {
+    fn on_device_cache_roundtrip_ignores_bundle_and_old_version() {
         let dir = std::env::temp_dir().join(format!("sottr_aot_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-
-        let arch = if cfg!(target_arch = "aarch64") {
-            "aarch64"
-        } else if cfg!(target_arch = "x86_64") {
-            "x86_64"
-        } else {
-            "other"
-        };
+        let arch = if cfg!(target_arch = "aarch64") { "aarch64" }
+            else if cfg!(target_arch = "x86_64") { "x86_64" } else { "other" };
         let tso = arm_tso_mode();
-        let sha16 = "766387df4077a58c";
-        let pe_size = 0x9bba000u64;
-        let mk_dummy = || CompiledCode {
-            bytes: vec![0xC3, 0x90, 0x90, 0x90],
-            relocs: vec![],
-        };
-
-        // Portable c0 AOT bundle matches any host_caps (0, 1, 7, ...)
-        let aot_c0 = dir.join(format!("sottrjit-v{CACHE_VERSION}-{arch}-aot-c0-t{tso}-{sha16}.bin"));
-        let written = write_aot_bundle(
-            &aot_c0,
-            pe_size,
-            &[(0x14000_1000, 0, mk_dummy()), (0x14000_2000, FLAG_EH, mk_dummy())],
-        )
-        .unwrap();
-        assert!(written > 24);
-
-        // Caps compatibility logic: c7 requires host_caps & 7 == 7, c0 matches any host_caps
-        let aot_c7 = dir.join(format!("sottrjit-v{CACHE_VERSION}-{arch}-aot-c7-t{tso}-{sha16}.bin"));
-        write_aot_bundle(&aot_c7, pe_size, &[(0x14000_3000, 0, mk_dummy())]).unwrap();
-        assert_eq!(find_compatible_aot_bundle(&dir, arch, 0, tso, sha16), Some(aot_c0.clone()));
-        assert_eq!(find_compatible_aot_bundle(&dir, arch, 7, tso, sha16), Some(aot_c7.clone()));
-        let _ = fs::remove_file(&aot_c7);
-
+        let sha16 = "0123456789abcdef";
+        let pe_size = 0x4000u64;
+        let dummy = || CompiledCode { bytes: vec![0xC3, 0x90, 0x90, 0x90], relocs: vec![] };
+        // A seeded offline bundle and an old lazy cache must not load.
+        let bundle = dir.join(format!("sottrjit-v{CACHE_VERSION}-{arch}-aot-c0-t{tso}-{sha16}.bin"));
+        write_aot_bundle(&bundle, pe_size, &[(0x1_0000_1000, 0, dummy())]).unwrap();
+        let old = dir.join(format!("sottrjit-v4-{arch}-c0-t{tso}-{sha16}.bin"));
+        fs::write(&old, b"stale").unwrap();
         let arena = WxArena::new();
         let table = CodeTable::new();
         let (dc, loaded) = DiskCache::open_and_load(dir.to_str().unwrap(), sha16, pe_size, &arena, &table);
-        assert!(dc.is_some());
-        assert_eq!(loaded, 2);
-        assert_eq!(table.get_tagged(0x14000_1000).map(|(_, eh)| eh), Some(false));
-        assert_eq!(table.get_tagged(0x14000_2000).map(|(_, eh)| eh), Some(true));
-        // Appending a new Lazy-JIT function writes to mutable cache, not AOT bundle
-        let aot_len_before = fs::metadata(&aot_c0).unwrap().len();
-        dc.as_ref().unwrap().append(0x14000_4000, 0, &mk_dummy());
-        assert_eq!(fs::metadata(&aot_c0).unwrap().len(), aot_len_before);
+        assert_eq!(loaded, 0);
+        assert!(!old.exists(), "old-version cache cleaned");
+        dc.as_ref().unwrap().append(0x1_0000_2000, FLAG_EH, &dummy());
+        drop(dc);
+        let arena2 = WxArena::new();
+        let table2 = CodeTable::new();
+        let (_dc, loaded) = DiskCache::open_and_load(dir.to_str().unwrap(), sha16, pe_size, &arena2, &table2);
+        assert_eq!(loaded, 1);
+        assert_eq!(table2.get_tagged(0x1_0000_2000).map(|(_, eh)| eh), Some(true));
+        assert!(table2.get_tagged(0x1_0000_1000).is_none());
         let _ = fs::remove_dir_all(&dir);
     }
 }

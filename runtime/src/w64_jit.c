@@ -75,8 +75,8 @@ _Static_assert(offsetof(SeCpu, mxcsr) == 500, "SeCpu.mxcsr offset mismatch");
 
 /* Rust exports from jit/src/lib.rs */
 extern void w64_jit_set_eh_hook(void *eh_call_fn);
-extern int32_t w64_jit_init(uint64_t image_base, const uint8_t *image_bytes, size_t image_size, const char *cache_dir);
-extern int32_t w64_jit_add_image(uint64_t image_base, const uint8_t *image_bytes, size_t image_size);
+extern int32_t w64_jit_init(uint64_t image_base, const uint8_t *image_bytes, size_t image_size, const char *cache_dir, uint64_t runtime_entry);
+extern int32_t w64_jit_add_image(uint64_t image_base, const uint8_t *image_bytes, size_t image_size, uint64_t runtime_entry);
 extern int32_t w64_jit_call(SeCpu *c, uint64_t target);
 extern int32_t w64_jit_call_raw(SeCpu *c, uint64_t target);
 extern void w64_jit_stats(uint64_t *compiled_out, uint64_t *cached_out);
@@ -209,24 +209,24 @@ int w64_jit_setup(const char *userdir)
 {
     if (g_nmods <= 0) return -1;
     char cdir[1200];
-    snprintf(cdir, sizeof cdir, "%s/jit_cache", userdir && *userdir ? userdir : ".");
+    snprintf(cdir, sizeof cdir, "%s/aot_cache", userdir && *userdir ? userdir : ".");
     mkdir(cdir, 0777);
     w64_jit_set_eh_hook((void *)(uintptr_t)w64_jit_eh_call);
     if (w64_jit_init(g_mods[0].base, (const uint8_t *)(uintptr_t)g_mods[0].base,
-                     (size_t)g_mods[0].size, cdir) != 0) {
+                     (size_t)g_mods[0].size, cdir, g_mods[0].entry) != 0) {
         w64_log("[jit] w64_jit_init failed");
         return -1;
     }
     for (int i = 1; i < g_nmods; i++) {
         if (w64_jit_add_image(g_mods[i].base, (const uint8_t *)(uintptr_t)g_mods[i].base,
-                              (size_t)g_mods[i].size) != 0) {
+                              (size_t)g_mods[i].size, g_mods[i].entry) != 0) {
             w64_log("[jit] w64_jit_add_image failed for %s", g_mods[i].spec->name);
             return -1;
         }
     }
     uint64_t comp = 0, cached = 0;
     w64_jit_stats(&comp, &cached);
-    w64_log("[jit] Lazy JIT ready (%d PE images, %llu cached functions from %s)",
+    w64_log("[aot] AOT-only ready (%d PE images, %llu cached functions from %s)",
             g_nmods, (unsigned long long)cached, cdir);
     g_jit_ready = 1;
     return 0;

@@ -1,15 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Shadow of the Tomb Raider</string>
-    <string name="subtitle_lazy">Clean-Room Lazy JIT für Android (v%1$s)</string>
-    <string name="subtitle_aot">ARM64 AOT + Lazy-JIT-Fallback für Android (v%1$s)</string>
+    <string name="subtitle_lazy">Clean-Room AOT auf dem Gerät für Android (v%1$s)</string>
+    <string name="subtitle_aot">ARM64 AOT auf dem Gerät für Android (v%1$s)</string>
     <string name="btn_play">Spielen</string>
     <string name="btn_import_folder">Ordner wählen</string>
     <string name="btn_import_pack">Datenpaket (ZIP) wählen</string>
     <string name="btn_cancel">Abbrechen</string>
     <string name="btn_import_driver">Vulkan-Treiber importieren (.zip / .so)</string>
     <string name="btn_remove_driver">Eigenen Treiber entfernen</string>
-    <string name="btn_clear_jit_cache">JIT-Cache leeren (%1$s)</string>
+    <string name="btn_clear_jit_cache">AOT-Cache leeren (%1$s)</string>
     <string name="btn_copy_log">Runtime-Log kopieren</string>
     <string name="btn_export_log">Log für GitHub exportieren</string>
     <string name="setting_preset">Grafik: %1$s</string>
@@ -71,6 +71,10 @@
     <string name="gamepad_disconnected">🎮 %1$s getrennt</string>
     <string name="btn_customize_pad">✎ Controller-Layout anpassen (ziehen · Größe · Deckkraft)</string>
     <string name="pad_editor_title">Tasten beliebig ziehen · Pinch oder +/− Größe · Regler = Deckkraft</string>
+    <string name="pad_editor_tab_game">SPIEL</string>
+    <string name="pad_editor_tab_aim">ZIELEN</string>
+    <string name="pad_editor_tab_weapon">WAFFE</string>
+    <string name="pad_editor_tab_nav">NAV</string>
     <string name="btn_pad_editor_reset">Zurücksetzen</string>
     <string name="btn_pad_editor_cancel">Abbrechen</string>
     <string name="btn_pad_editor_done">✓ Speichern</string>
@@ -83,7 +87,7 @@
     <string name="status_source_sdcard">SD-Karte</string>
     <string name="status_source_hub">OBB</string>
     <string name="status_no_data">Noch keine Spieldaten. Bitte deine PC-Version von Shadow of the Tomb Raider importieren oder per USB/SD-Karte kopieren.</string>
-    <string name="status_jit_cache_cleared">JIT-Code-Cache geleert. Funktionen werden beim nächsten Start frisch kompiliert.</string>
+    <string name="status_jit_cache_cleared">AOT-Cache geleert. Nächster Start kompiliert neu (Spielstände bleiben).</string>
     <string name="status_jit_cache_empty">leer</string>
     <string name="status_log_copied">Diagnose-Header + Runtime-Log in die Zwischenablage kopiert (%1$d KB).</string>
     <string name="status_log_empty">Noch kein Runtime-Log vorhanden. Diagnose-Header wurde kopiert.</string>
@@ -94,7 +98,7 @@
     <string name="status_pack_unreadable_err">Datenpaket nicht lesbar: %1$s</string>
     <string name="progress_extracting">Entpacke Datenpaket: %1$s … %2$.2f / %3$.2f GB%4$s</string>
     <string name="progress_copying">Kopiere %1$s … %2$.2f / %3$.2f GB%4$s</string>
-    <string name="help_text">Benötigt wird deine eigene PC-Installation von Shadow of the Tomb Raider (mit SOTTR.exe und .tiger-Datenarchiven; ca. 40 GB).\n\nImport-Ziel (%1$s, %2$.1f GB frei):\n%3$s\n\nAlternativ kannst du den PC-Ordner direkt per USB/SD-Karte in das genannte Verzeichnis oder in den OBB-Ordner kopieren:\n%4$s\n\nZugängliche Spielstände:\n%5$s\n\nKonfig-Overlay und JIT-Cache:\n%6$s</string>
+    <string name="help_text">Benötigt wird deine eigene PC-Installation von Shadow of the Tomb Raider (mit SOTTR.exe und .tiger-Datenarchiven; ca. 40 GB).\n\nImport-Ziel (%1$s, %2$.1f GB frei):\n%3$s\n\nAlternativ kannst du den PC-Ordner direkt per USB/SD-Karte in das genannte Verzeichnis oder in den OBB-Ordner kopieren:\n%4$s\n\nPrivate Spielstände (App-Speicher; Deinstallation löscht sie, Updates behalten sie):\n%5$s\n\nKonfig-Overlay und JIT-Cache:\n%6$s</string>
     <string name="imp_missing_files">In diesem Ordner fehlen SOTTR.exe und .tiger-Datenarchive. Wähle deinen Shadow-of-the-Tomb-Raider-PC-Ordner.</string>
     <string name="imp_low_space">Zu wenig freier Speicher: %1$.1f GB nötig, %2$.1f GB frei.</string>
     <string name="imp_low_space_extract">Zu wenig freier Speicher zum Entpacken: %1$.1f GB nötig, %2$.1f GB frei.</string>
@@ -117,9 +121,9 @@
     <string name="imp_write_failed">kann nicht schreiben: %1$s</string>
     <string name="enter_yes">⏎ ENTER / JA</string>
     <string name="boot_jit_title">Starte Shadow of the Tomb Raider…</string>
-    <string name="boot_jit_init">Lade Spiel &amp; JIT-Cache (erster Start dauert 1–3 Min.)…</string>
+    <string name="boot_jit_init">Lade Spiel — erster Start kompiliert AOT und kann Minuten dauern…</string>
     <string name="boot_jit_cached">%1$d Cache-Funktionen geladen — starte Vulkan…</string>
-    <string name="boot_jit_compiling">JIT-Kompilierung: %1$d neu (%2$d im Cache) — bitte warten…</string>
+    <string name="boot_jit_compiling">AOT-Kompilierung: %1$d neu (%2$d im Cache) — bitte warten…</string>
     <string name="settings_header">⚙  Spieleinstellungen</string>
     <string name="cat_choose_game">📁  Spiel wählen</string>
     <string name="cat_graphics">🖥  Grafik verwalten</string>
@@ -146,4 +150,5 @@
     <string name="build_info">Build: v%1$s-unofficial-release\nGrafik-API: Vulkan · D3D11 via DXVK-Native\nCommunity-Port · Nicht mit Square Enix oder Eidos-Montréal verbunden</string>
     <string name="top_vulkan_chip">VULKAN 1.3 | %1$s | %2$d FPS LIMIT</string>
     <string name="top_battery_chip">AKKU: %1$d%% | %2$d°C</string>
+    <string name="boot_aot_compiling">AOT-Kompilierung: %1$d / %2$d — nur erster Start, bitte warten…</string>
 </resources>

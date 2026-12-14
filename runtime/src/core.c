@@ -42,14 +42,25 @@ static int log_verbose(void)
     return g_log_verbose;
 }
 
+/* One pass, same keywords/substring semantics (ROTTR): suppressed
+ * w64_log calls used to pay up to 13 strstr scans each. */
 static int log_is_error(const char *fmt)
 {
-    static const char *const marks[] = {
-        "FATAL", "CRASH", "error", "Error", "ERROR", "fail", "Fail",
-        "cannot", "unable", "abort", "exception", "invalid", "denied",
-    };
-    for (size_t i = 0; i < sizeof marks / sizeof *marks; i++)
-        if (strstr(fmt, marks[i])) return 1;
+    for (const char *p = fmt; *p; p++) {
+        switch (*p) {
+        case 'F': if (!strncmp(p, "FATAL", 5) || !strncmp(p, "Fail", 4)) return 1; break;
+        case 'C': if (!strncmp(p, "CRASH", 5)) return 1; break;
+        case 'E': if (!strncmp(p, "Error", 5) || !strncmp(p, "ERROR", 5)) return 1; break;
+        case 'a': if (!strncmp(p, "abort", 5)) return 1; break;
+        case 'c': if (!strncmp(p, "cannot", 6)) return 1; break;
+        case 'd': if (!strncmp(p, "denied", 6)) return 1; break;
+        case 'e': if (!strncmp(p, "error", 5) || !strncmp(p, "exception", 9)) return 1; break;
+        case 'f': if (!strncmp(p, "fail", 4)) return 1; break;
+        case 'i': if (!strncmp(p, "invalid", 7)) return 1; break;
+        case 'u': if (!strncmp(p, "unable", 6)) return 1; break;
+        default: break;
+        }
+    }
     return 0;
 }
 
@@ -524,6 +535,17 @@ void dispatch(CPU *c, uint64_t target)
     }
 #ifdef W64_LAZY_JIT
     extern int w64_jit_dispatch(CPU *c, uint64_t target);
+    extern int w64_jit_has_target(uint64_t target);
+    extern int w64_jit_aot_locked(void);
+    if (tm && w64_jit_aot_locked() && !w64_jit_has_target(target)) {
+        /* AOT miss: re-entering w64_jit_dispatch would recurse
+         * dispatch->jit->dispatch until host stack overflow. Fail
+         * loudly with the exact target; the fix is harvest coverage,
+         * never silent JIT fallback. (Import thunks were followed
+         * above, so this is a genuine unharvested guest target.) */
+        w64_fatal(c, "AOT miss: unharvested guest target %#llx (no JIT fallback)",
+                  (unsigned long long)target);
+    }
     if (tm && w64_jit_dispatch(c, target)) return;
 #endif
     if (target == 0) w64_fatal(c, "call to NULL");

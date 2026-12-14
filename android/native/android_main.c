@@ -158,11 +158,13 @@ static void attach_surface(void)
 }
 
 #define WM_ACTIVATEAPP 0x001C
+static _Atomic int g_backgrounded; /* HUD GPU sampler pauses in background */
 
 static bool SDLCALL app_lifecycle_watch(void *userdata, SDL_Event *e)
 {
     (void)userdata;
     if (e->type == SDL_EVENT_WILL_ENTER_BACKGROUND) {
+        atomic_store(&g_backgrounded, 1);
         if (g_astream) {
             SDL_PauseAudioStreamDevice(g_astream);
             SDL_ClearAudioStream(g_astream);
@@ -173,6 +175,7 @@ static bool SDLCALL app_lifecycle_watch(void *userdata, SDL_Event *e)
         if (hp_dxvk_save_pipeline_cache) hp_dxvk_save_pipeline_cache();
         w64_log("[android] paused (surface detached)");
     } else if (e->type == SDL_EVENT_DID_ENTER_FOREGROUND) {
+        atomic_store(&g_backgrounded, 0);
         attach_surface();
         hp_wsi_pause(0, 0);
         if (g_astream) SDL_ResumeAudioStreamDevice(g_astream);
@@ -450,6 +453,7 @@ JNIEXPORT void JNICALL Java_com_sottr_android_SottrActivity_nativeLook(JNIEnv *e
 }
 
 extern void w64_jit_stats(uint64_t *compiled_out, uint64_t *cached_out) __attribute__((weak));
+extern int w64_jit_aot_progress(uint64_t *done_out, uint64_t *total_out) __attribute__((weak));
 extern uint64_t hp_native_present_count(void) __attribute__((weak));
 extern void hp_frame_stats(uint64_t *frames, uint64_t *interval_us, int64_t *age_ms) __attribute__((weak));
 
@@ -459,9 +463,13 @@ JNIEXPORT jlongArray JNICALL Java_com_sottr_android_SottrActivity_nativeBootStat
     uint64_t comp = 0, cached = 0;
     if (w64_jit_stats) w64_jit_stats(&comp, &cached);
     uint64_t presents = hp_native_present_count ? hp_native_present_count() : 0;
-    jlong vals[3] = { (jlong)comp, (jlong)cached, (jlong)presents };
-    jlongArray out = (*env)->NewLongArray(env, 3);
-    if (out) (*env)->SetLongArrayRegion(env, out, 0, 3, vals);
+    uint64_t done = 0, total = 0;
+    int locked = w64_jit_aot_progress ? w64_jit_aot_progress(&done, &total) : 0;
+    /* [0..2] legacy compiled/cached/presents; [3..5] AOT done/total/locked */
+    jlong vals[6] = { (jlong)comp, (jlong)cached, (jlong)presents,
+                      (jlong)done, (jlong)total, (jlong)locked };
+    jlongArray out = (*env)->NewLongArray(env, 6);
+    if (out) (*env)->SetLongArrayRegion(env, out, 0, 6, vals);
     return out;
 }
 
@@ -503,13 +511,18 @@ static void *gpu_sampler_thread(void *arg)
     int live[96];
     int n_live = 0, until_scan = 0;
     for (;;) {
+        if (atomic_load_explicit(&g_backgrounded, memory_order_relaxed)) {
+            struct timespec bg = { 0, 250000000 };
+            nanosleep(&bg, NULL);
+            continue;
+        }
         if (until_scan-- <= 0) {
             n_live = 0;
             for (size_t id = 1; id < entries && n_live < 96; id++) {
                 const volatile uint32_t *e = mem + id * entry_words;
                 if (e[0] != 0 || id >= first_ring) live[n_live++] = (int)id;
             }
-            until_scan = 200;
+            until_scan = 40; /* 5 ms samples: same ~200 ms rescan */
         }
         int busy = 0;
         for (int i = 0; i < n_live; i++) {
@@ -518,7 +531,7 @@ static void *gpu_sampler_thread(void *arg)
         }
         if (busy) atomic_fetch_add_explicit(&g_gpu_busy_samples, 1, memory_order_relaxed);
         atomic_fetch_add_explicit(&g_gpu_samples, 1, memory_order_relaxed);
-        struct timespec ts = { 0, 1000000 };
+        struct timespec ts = { 0, 5000000 }; /* ROTTR CI30: 1 ms sampler was waste; HUD polls 500 ms */
         nanosleep(&ts, NULL);
     }
     return NULL;
@@ -595,6 +608,15 @@ JNIEXPORT void JNICALL Java_com_sottr_android_SottrActivity_nativeMouseButton(JN
     (void)env; (void)cls;
     extern void w64_user32_mouse_button(int btn, int down);
     w64_user32_mouse_button((int)btn, down ? 1 : 0);
+}
+
+/* touch-gamepad-hide-v1: Java device classification into runtime.log. */
+JNIEXPORT void JNICALL Java_com_sottr_android_SottrActivity_nativeTouchLog(JNIEnv *env, jclass cls, jstring line)
+{
+    (void)cls;
+    if (!line) return;
+    const char *s = (*env)->GetStringUTFChars(env, line, NULL);
+    if (s) { w64_log_error("%s", s); (*env)->ReleaseStringUTFChars(env, line, s); }
 }
 
 JNIEXPORT void JNICALL Java_com_sottr_android_SottrActivity_nativeKey(JNIEnv *env, jclass cls, jint vk, jboolean down)
@@ -911,14 +933,21 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     char scr[32];
     snprintf(scr, sizeof scr, "%dx%d", g_sw, g_sh);
     setenv("W64_SCREEN", scr, 1);
+    { extern void sottr_reg_defaults(void); sottr_reg_defaults(); }
     { extern void sottr_apply_gfx_switches(void); sottr_apply_gfx_switches(); }
     seed_sottr_config(w64_userdir, g_sw, g_sh, fps_cap, preset);
     { extern void w64_seed_profile(void); w64_seed_profile(); }
+    /* saves=private-v1 + remote-storage-snapshot-v1: prewarm the saves
+     * snapshot off-thread long before Continue/New Game is reachable. */
+    fprintf(stderr, "[saves] saves=private-v1 dir=%s\n",
+            getenv("W64_SAVEDIR") ? getenv("W64_SAVEDIR") : "(default)");
+    fflush(stderr);
+    { extern void w64_remote_storage_prewarm(const char *); w64_remote_storage_prewarm("native-start"); }
 
     /* Self-describing startup diagnostic header (also persisted for 1-Tap Copy Log). */
     w64_log("[diag] GPU: %s", sottrGetDetectedGpu());
     w64_log("[diag] %s", sottrGetVulkanDriverSummary());
-    w64_log("[diag] Render: %dx%d | Preset: %s | FPS cap: %d | JIT: sottrjit-v4", g_sw, g_sh, preset, fps_cap);
+    w64_log("[diag] Render: %dx%d | Preset: %s | FPS cap: %d | AOT: sottrjit-v7 on-device", g_sw, g_sh, preset, fps_cap);
     w64_log("[diag] Game: %s | User: %s | Saves: %s", w64_gamedir, w64_userdir,
             getenv("W64_SAVEDIR") ? getenv("W64_SAVEDIR") : "(default)");
     {
@@ -926,7 +955,7 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
         snprintf(diagp, sizeof diagp, "%s/last_diag.txt", w64_userdir);
         FILE *df = fopen(diagp, "w");
         if (df) {
-            fprintf(df, "GPU: %s\n%s\nRender: %dx%d | Preset: %s | FPS: %d | JIT: sottrjit-v4\n",
+            fprintf(df, "GPU: %s\n%s\nRender: %dx%d | Preset: %s | FPS: %d | AOT: sottrjit-v7 on-device\n",
                     sottrGetDetectedGpu(), sottrGetVulkanDriverSummary(), g_sw, g_sh, preset, fps_cap);
             fclose(df);
         }
@@ -958,6 +987,7 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
             if (!hp_wsi_has_window()) {
                 attach_surface();
                 if (hp_wsi_has_window()) {
+                    atomic_store(&g_backgrounded, 0);
                     hp_wsi_pause(0, 0);
                     w64_user32_post_input(WM_ACTIVATEAPP, 1, 0);
                 }

@@ -1172,6 +1172,11 @@ static void reg_set(CPU *c, int wide)
         v = &g_reg[g_nreg++];
         v->key = strdup(path); v->name = n; v->data = NULL;
     } else free(n);
+    /* ROTTR CI30: unchanged guest writes do not rewrite registry.dat. */
+    if (v->data && v->type == ty && v->size == sz && (!sz || (d && !memcmp(v->data, d, sz)))) {
+        pthread_mutex_unlock(&g_reg_mu);
+        RET(0);
+    }
     free(v->data);
     v->type = ty; v->size = sz; v->data = malloc(sz ? sz : 1);
     if (sz && d) memcpy(v->data, d, sz);

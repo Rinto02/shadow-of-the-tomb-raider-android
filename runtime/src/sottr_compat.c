@@ -1089,13 +1089,26 @@ __attribute__((constructor(104))) static void sottr_compat_init(void)
     if (!getenv("W64_ARGS")) setenv("W64_ARGS", "-nolauncher", 1);
     /* Watchdog/input logging OFF by default (release = errors-only, FPS/heat);
      * opt back in with W64_WATCH=<s> / W64_INPUT_LOG=1 / W64_LOG=1. */
+}
+
+/* Registry seeds run AFTER w64_userdir is known (ROTTR CI30 bug, exact
+ * same here): the constructor called w64_reg_default before SDL_main, so
+ * reg_load() latched on ./user/registry.dat and the real registry.dat
+ * never loaded - game-written settings reset every launch. Launcher
+ * graphics switches are still forced afterwards in SDL_main, and DX12
+ * is forced off so a stored value can never select it. */
+void sottr_reg_defaults(void)
+{
+    static int done;
+    if (done) return;
+    done = 1;
     /* DX11 selection lives under the Eidos Montreal registry key (string
      * verified in SOTTR.exe). Value name is unverified: seed both the
      * plain and $-prefixed spellings seen in the binary, DWORD 0 = DX11. */
     static const uint32_t dx12_off = 0;
-    w64_reg_default("hkcu\\software\\eidos montreal\\shadow of the tomb raider",
+    w64_reg_force("hkcu\\software\\eidos montreal\\shadow of the tomb raider",
                     "DirectX12", 4 /* REG_DWORD */, &dx12_off, 4);
-    w64_reg_default("hkcu\\software\\eidos montreal\\shadow of the tomb raider",
+    w64_reg_force("hkcu\\software\\eidos montreal\\shadow of the tomb raider",
                     "$DIRECTX12", 4 /* REG_DWORD */, &dx12_off, 4);
     /* After the SetupDi HardwareID match the game opens
      * HKLM\SYSTEM\CurrentControlSet\Control\Class\{display-guid}\0000
