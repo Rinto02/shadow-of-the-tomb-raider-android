@@ -14,7 +14,8 @@ import android.view.MotionEvent;
 import android.view.View;
 
 /**
- * Xbox gamepad layout overlay for Shadow of the Tomb Raider: LT/LB and
+ * Classic Layout A (sottr-native-touch-v1 keeps it as the Controls
+ * option; NativePadView is the default). Xbox gamepad layout: LT/LB and
  * RT/RB shoulders, D-pad, left/right sticks, coloured A/B/X/Y, View/Menu.
  * The game prompts A/B at its dialogs ("A YES / B NO"), so A/B here are
  * the confirm/cancel buttons. Internally every button drives XInput
@@ -25,7 +26,7 @@ import android.view.View;
  * Drag anywhere else = camera look; a real hardware gamepad still works
  * alongside (merged in native code) and hides this overlay.
  */
-public class PadView extends View {
+public class PadView extends View implements TouchOverlay {
     static final int DPAD_UP = 0x1, DPAD_DOWN = 0x2, DPAD_LEFT = 0x4, DPAD_RIGHT = 0x8;
     static final int START = 0x10, BACK = 0x20, LS = 0x40, RS = 0x80, LB = 0x100, RB = 0x200;
     static final int A = 0x1000, B = 0x2000, X = 0x4000, Y = 0x8000;
@@ -35,9 +36,9 @@ public class PadView extends View {
 
     static final String PREF_PAD_CUSTOM = "pad_custom"; // id:fx,fy,size;... normalized
     static final String PREF_PAD_OPACITY = "pad_opacity"; // 20..100 %
-    /* sottr-editor-tabs-v1: ROTTR-style editor tabs, but SOTTR has no
-     * dynamic native-touch states, so these are editor-only filters
-     * over the one Layout A Xbox overlay. Gameplay always shows the
+    /* sottr-editor-tabs-v1: editor tabs. For Classic these are
+     * editor-only filters over the one Layout A Xbox overlay (the
+     * dynamic states live in NativePadView). Gameplay always shows the
      * full overlay, and a control has ONE shared saved position/size
      * no matter which tab edited it (same pad_custom record). */
     static final int EDIT_GAME = 0, EDIT_AIM = 1, EDIT_WEAPON = 2, EDIT_NAV = 3;
@@ -92,7 +93,6 @@ public class PadView extends View {
     private int savedCount; // recognized pad_custom entries (16 buttons + 2 sticks max)
     private final RectF snapBounds = new RectF(); // selected visual bounds at drag start
     private static boolean isDpad(int i) { return i >= 8 && i <= 11; }
-    private final String touchMode;
     private static boolean yFixLogged;
     private float scale = 1f;
     private int lastW, lastH;
@@ -197,7 +197,20 @@ public class PadView extends View {
     /** Hide/show only this overlay. Hiding clears held touch first
      *  (hardware pads merge separately, physical input untouched);
      *  editor always stays visible. HUD/notification are separate. */
-    void setHiddenForGamepad(boolean hidden, String why) {
+    @Override public String stateName() { return "classic"; }
+
+    /** Release all held touch. In the editor this is local only: the
+     *  editor must never publish native pad/key state. */
+    @Override public void clearInput(String why) {
+        if (editMode) {
+            owner.clear(); lx = ly = rx = ry = 0; stickBits = 0; held = 0;
+            invalidate();
+            return;
+        }
+        release();
+    }
+
+    @Override public void setHiddenForGamepad(boolean hidden, String why) {
         if (editMode) { shown = true; setVisibility(VISIBLE); setEnabled(true); setClickable(true); invalidate(); return; }
         if (hidden) release();
         shown = !hidden;
@@ -215,13 +228,12 @@ public class PadView extends View {
         invalidate();
     }
 
-    public PadView(Context c, String touchMode) {
-        this(c, touchMode, 1f);
+    public PadView(Context c) {
+        this(c, 1f);
     }
 
-    public PadView(Context c, String touchMode, float scale) {
+    public PadView(Context c, float scale) {
         super(c);
-        this.touchMode = touchMode;
         this.scale = Math.max(0.70f, Math.min(1.20f, scale));
         // touch-gamepad-hide-v1: always on from start, no top toggle,
         // no Auto/Off gate. SottrActivity hides only for a proven real

@@ -39,9 +39,9 @@ public class SottrActivity extends SDLActivity {
         if (in != null && in.hasExtra(extra)) return in.getBooleanExtra(extra, true);
         return Launcher.perfPref(prefs, prefKey);
     }
-    private PadView padView;
+    private TouchOverlay padView; // NativePadView (default) or Classic PadView
     private HudView hudView;
-    private String touchMode = "auto";
+    private String touchLayout = Launcher.TOUCH_LAYOUT_NATIVE;
     private boolean padPopup = true;
     private TextView padPopupView;
     private InputManager inputManager;
@@ -93,7 +93,8 @@ public class SottrActivity extends SDLActivity {
         padView.setHiddenForGamepad(externalPads > 0, why);
         touchLog("[touch] touch-gamepad-hide-v1 decision reason=" + why
                 + " external-pads=" + externalPads
-                + " touch=" + (externalPads > 0 ? "hidden" : "visible"));
+                + " touch=" + (externalPads > 0 ? "hidden" : "visible")
+                + " layout=" + touchLayout + " state=" + padView.stateName());
     }
 
     @Override protected void onResume() {
@@ -101,9 +102,16 @@ public class SottrActivity extends SDLActivity {
         refreshTouchVisibility("resume");
     }
 
+    @Override protected void onPause() {
+        // No owner/axis/key may survive into the background.
+        if (padView != null) padView.clearInput("pause");
+        super.onPause();
+    }
+
     @Override public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) refreshTouchVisibility("focus-gained");
+        else if (padView != null) padView.clearInput("focus loss");
     }
 
     /** Gamepad connected/disconnected name popup, top-right under the HUD pill. */
@@ -171,12 +179,27 @@ public class SottrActivity extends SDLActivity {
         if (mSurface == null) return;
         android.content.Intent in = getIntent();
         SharedPreferences prefs = getSharedPreferences(Launcher.PREFS, MODE_PRIVATE);
-        touchMode = (in != null && in.hasExtra("touch_mode")) ? in.getStringExtra("touch_mode") : prefs.getString(Launcher.PREF_TOUCH, "auto");
+        // sottr-native-touch-v1: intent extra wins, else the saved
+        // layout; absent/invalid is Native (old Auto/On/Off never read).
+        touchLayout = (in != null && in.hasExtra(Launcher.PREF_TOUCH_LAYOUT))
+                ? Launcher.normalizeTouchLayout(in.getStringExtra(Launcher.PREF_TOUCH_LAYOUT))
+                : Launcher.touchLayout(prefs);
         padPopup = (in != null && in.hasExtra("pad_popup")) ? in.getBooleanExtra("pad_popup", true)
                 : prefs.getBoolean(Launcher.PREF_PAD_POPUP, true);
         if (mLayout != null) {
-            padView = new PadView(this, touchMode, 1f);
-            mLayout.addView(padView,
+            View touchView;
+            if (Launcher.TOUCH_LAYOUT_CLASSIC.equals(touchLayout)) {
+                PadView classic = new PadView(this, 1f);
+                padView = classic;
+                touchView = classic;
+            } else {
+                NativePadView nativePad = new NativePadView(this);
+                padView = nativePad;
+                touchView = nativePad;
+            }
+            touchLog("[touch] " + NativePadView.MARKER + " layout=" + touchLayout
+                    + " state=" + padView.stateName());
+            mLayout.addView(touchView,
                     new RelativeLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
             /* Non-blocking first-boot JIT compilation indicator; hides automatically on first Vulkan Present */
@@ -395,6 +418,7 @@ public class SottrActivity extends SDLActivity {
     @Override protected void onDestroy() {
         bootHandler.removeCallbacks(bootPoll);
         padHandler.removeCallbacks(hidePadPopup);
+        padHandler.removeCallbacks(touchStartupConfirm);
         if (inputManager != null) inputManager.unregisterInputDeviceListener(gamepadListener);
         if (hudView != null) hudView.stop();
         super.onDestroy();

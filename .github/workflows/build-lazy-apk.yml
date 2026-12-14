@@ -43,6 +43,11 @@ jobs:
       - name: Run clean-tree audit (zero copyrighted game bytes)
         run: python3 tools/audit_clean_tree.py
 
+      # Source invariants only (mapping, HERBS wheel, Native default,
+      # EN/DE strings); cheap, and before any expensive build step.
+      - name: Check native touch invariants (sottr-native-touch-v1)
+        run: python3 tools/check_native_touch.py
+
       - name: Free runner disk space
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost

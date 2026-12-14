@@ -52,7 +52,24 @@ public class Launcher extends Activity {
     static final String PREF_RES = "res_mode";     // 540 | 720 | 900 | native
     static final String PREF_PRESET = "gfx_preset"; // low | balanced | high
     static final String PREF_FPS = "fps_cap";      // 30 | 60
-    static final String PREF_TOUCH = "touch_mode"; // auto | on | off
+    /* sottr-native-touch-v1: touch is always on (hidden only for a real
+     * external gamepad); the choice is which layout. The dead old
+     * Auto/On/Off value is never read again: absent or invalid layout
+     * means Native, even if an old install had touch off or a custom
+     * Classic pad saved (that Classic layout stays saved, untouched). */
+    static final String PREF_TOUCH_LAYOUT = "touch_layout"; // native | classic
+    static final String TOUCH_LAYOUT_NATIVE = "native";
+    static final String TOUCH_LAYOUT_CLASSIC = "classic";
+    static String normalizeTouchLayout(String v) {
+        return TOUCH_LAYOUT_CLASSIC.equals(v) ? TOUCH_LAYOUT_CLASSIC : TOUCH_LAYOUT_NATIVE;
+    }
+    static String touchLayout(SharedPreferences p) {
+        try {
+            return normalizeTouchLayout(p.getString(PREF_TOUCH_LAYOUT, TOUCH_LAYOUT_NATIVE));
+        } catch (Exception e) {
+            return TOUCH_LAYOUT_NATIVE; // wrong-typed pref: default, never crash
+        }
+    }
     static final String PREF_HUD = "hud_on";       // boolean, default on
     static final String PREF_PERF = "perf_tweaks"; // legacy master switch: default for the 5 split switches below
     static final String PREF_PERF_ASYNC = "perf_async";       // DXVK async pipeline compile
@@ -418,11 +435,9 @@ public class Launcher extends Activity {
         if (hudBtn != null) hudBtn.setText(getString(R.string.setting_hud,
                 getString(p.getBoolean(PREF_HUD, true) ? R.string.hud_on : R.string.hud_off)));
 
-        String touch = p.getString(PREF_TOUCH, "auto");
-        int tStr = R.string.touch_auto;
-        if ("on".equals(touch)) tStr = R.string.touch_on;
-        else if ("off".equals(touch)) tStr = R.string.touch_off;
-        touchBtn.setText(getString(R.string.setting_touch, getString(tStr)));
+        touchBtn.setText(getString(R.string.setting_touch, getString(
+                TOUCH_LAYOUT_CLASSIC.equals(touchLayout(p))
+                        ? R.string.touch_layout_classic : R.string.touch_layout_native)));
 
         if (padPopupBtn != null) padPopupBtn.setText(getString(R.string.setting_pad_popup,
                 getString(p.getBoolean(PREF_PAD_POPUP, true) ? R.string.hud_on : R.string.hud_off)));
@@ -507,7 +522,7 @@ public class Launcher extends Activity {
           .append(" preset=").append(p.getString(PREF_PRESET, defaultPreset()))
           .append(" fps=").append(p.getInt(PREF_FPS, defaultFps()))
           .append(" driver=").append(p.getString(VulkanDriverManager.PREF_DRIVER_MODE, "auto"))
-          .append(" touch=").append(p.getString(PREF_TOUCH, "auto"))
+          .append(" touch_layout=").append(touchLayout(p))
           .append(" pad_popup=").append(p.getBoolean(PREF_PAD_POPUP, true))
           .append(" zerofg=").append(p.getInt(PREF_ZEROFG, 0)).append('\n');
         VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, p);
@@ -521,6 +536,8 @@ public class Launcher extends Activity {
             String gpuModel = readSmallFile(new File("/sys/class/kgsl/kgsl-3d0/gpu_model"));
             if (!gpuModel.isEmpty()) sb.append("GPU: ").append(gpuModel).append('\n');
         }
+        sb.append("Touch: layout=").append(touchLayout(p)).append(' ')
+          .append(NativePadView.touchEditorDiagnostic(p)).append('\n');
         sb.append("GameDir: ").append(gameDir(this).getAbsolutePath()).append('\n');
         sb.append("Saves: saves=private-v1 ").append(saveDir(this).getAbsolutePath()).append('\n');
         String mig = readSmallFile(new File(getFilesDir(), ".saves_private_v1_report"));
@@ -1004,9 +1021,9 @@ public class Launcher extends Activity {
         });
         touchBtn = featureButton(0, v -> {
             SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
-            String cur = p.getString(PREF_TOUCH, "auto");
-            String next = "auto".equals(cur) ? "on" : "on".equals(cur) ? "off" : "auto";
-            p.edit().putString(PREF_TOUCH, next).apply();
+            String next = TOUCH_LAYOUT_CLASSIC.equals(touchLayout(p))
+                    ? TOUCH_LAYOUT_NATIVE : TOUCH_LAYOUT_CLASSIC;
+            p.edit().putString(PREF_TOUCH_LAYOUT, next).apply();
             updateSettingButtons();
         });
         gamepadBtn = featureButton(0, v -> {
@@ -1031,8 +1048,11 @@ public class Launcher extends Activity {
             updateSettingButtons();
         });
         resetPadBtn = featureButton(R.string.btn_reset_pad, v -> {
-            getSharedPreferences(PREFS, MODE_PRIVATE).edit()
-                    .putString(PREF_TOUCH, "auto")
+            // Both layouts back to defaults, Native selected again.
+            SharedPreferences.Editor e = getSharedPreferences(PREFS, MODE_PRIVATE).edit();
+            NativePadView.clearSavedPositions(e);
+            e.putString(PREF_TOUCH_LAYOUT, TOUCH_LAYOUT_NATIVE)
+                    .remove(NativePadView.PREF_NATIVE_SCALE)
                     .remove(PadView.PREF_PAD_CUSTOM)
                     .remove(PadView.PREF_PAD_OPACITY)
                     .putBoolean(PREF_PAD_POPUP, true)
@@ -1350,7 +1370,7 @@ public class Launcher extends Activity {
         i.putExtra("gfx_ssr_off", gfxPref(p, PREF_GFX_SSR_OFF));
         i.putExtra("gfx_lod_low", gfxPref(p, PREF_GFX_LOD_LOW));
         i.putExtra("zerofg", p.getInt(PREF_ZEROFG, 0));
-        i.putExtra("touch_mode", p.getString(PREF_TOUCH, "auto"));
+        i.putExtra(PREF_TOUCH_LAYOUT, touchLayout(p));
         i.putExtra("pad_popup", p.getBoolean(PREF_PAD_POPUP, true));
         i.putExtra("hud_on", p.getBoolean(PREF_HUD, true));
         VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, p);
@@ -1381,30 +1401,36 @@ public class Launcher extends Activity {
     }
 
 
-    /** sottr-editor-tabs-v1: ROTTR-style GAME / AIM / WEAPON / NAV
-     *  editor tabs over SOTTR's one Layout A overlay (editor-only
-     *  filters, one shared saved position/size per control; gameplay
-     *  is never filtered). Drag any shown button/stick, pinch or -/+
-     *  resize the selected one, slider = opacity. Reset resets only
-     *  this working copy, Save is the only writer, and Cancel / Back
-     *  discard without touching the saved layout. The editor is its
-     *  own PadView forced visible by setEditMode, so a connected
-     *  gamepad never hides it (the gamepad listener only relabels a
-     *  launcher button; PadView.setHiddenForGamepad keeps editors up). */
+    /** sottr-native-touch-v1 editor: edits the SELECTED layout in the
+     *  same shell (localized GAME / AIM / WEAPON / NAV tabs, opacity
+     *  slider, Reset / Cancel / Save, predictive Back, gamepad B).
+     *  Native tabs mirror the real dynamic states and -/+ is the
+     *  global control size; Classic tabs filter Layout A and -/+
+     *  resizes the selected control, exactly as before. One shared
+     *  saved position per control either way, Reset resets only this
+     *  working copy, Save is the only writer, and Cancel / Back
+     *  discard without touching the saved layout. The editor view is
+     *  forced visible by setEditMode, so a connected gamepad never
+     *  hides it, and it publishes no native input. */
     private void openPadEditor() {
         if (padEditorRoot != null) return;
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.argb(255, 8, 18, 12));
-        PadView editor = new PadView(this, "on", 1f);
-        editor.setEditMode(true);
-        root.addView(editor, new FrameLayout.LayoutParams(
+        final boolean nativeLayout = !TOUCH_LAYOUT_CLASSIC.equals(
+                touchLayout(getSharedPreferences(PREFS, MODE_PRIVATE)));
+        final NativePadView nativeEditor = nativeLayout ? new NativePadView(this) : null;
+        final PadView classicEditor = nativeLayout ? null : new PadView(this, 1f);
+        if (nativeEditor != null) nativeEditor.setEditMode(true);
+        if (classicEditor != null) classicEditor.setEditMode(true);
+        View editorView = nativeLayout ? nativeEditor : classicEditor;
+        root.addView(editorView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setPadding(dp(6), dp(2), dp(6), dp(2));
         bar.setBackgroundColor(Color.argb(220, 10, 24, 16));
-        // State tabs, in PadView EDIT_* order.
+        // State tabs, in EDIT_* order (identical in both layouts).
         int[] tabLabels = {R.string.pad_editor_tab_game, R.string.pad_editor_tab_aim,
                 R.string.pad_editor_tab_weapon, R.string.pad_editor_tab_nav};
         Button[] tabs = new Button[tabLabels.length];
@@ -1413,7 +1439,8 @@ public class Launcher extends Activity {
             Button b = padEditorButton(getString(tabLabels[i]));
             stylePadEditorTab(b, i == PadView.EDIT_GAME);
             b.setOnClickListener(v -> {
-                editor.setEditTab(tab);
+                if (nativeEditor != null) nativeEditor.setEditTab(tab);
+                if (classicEditor != null) classicEditor.setEditTab(tab);
                 for (int j = 0; j < tabs.length; j++) stylePadEditorTab(tabs[j], j == tab);
             });
             tabs[i] = b;
@@ -1421,10 +1448,12 @@ public class Launcher extends Activity {
         }
         android.widget.SeekBar opacity = new android.widget.SeekBar(this);
         opacity.setMax(80); // 20..100%
-        opacity.setProgress(Math.round(editor.getOpacity() * 100) - 20);
+        opacity.setProgress(Math.round((nativeEditor != null
+                ? nativeEditor.getOpacity() : classicEditor.getOpacity()) * 100) - 20);
         opacity.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(android.widget.SeekBar sb, int v, boolean u) {
-                editor.setOpacity((v + 20) / 100f);
+                if (nativeEditor != null) nativeEditor.setOpacity((v + 20) / 100f);
+                if (classicEditor != null) classicEditor.setOpacity((v + 20) / 100f);
             }
             @Override public void onStartTrackingTouch(android.widget.SeekBar sb) { }
             @Override public void onStopTrackingTouch(android.widget.SeekBar sb) { }
@@ -1432,14 +1461,25 @@ public class Launcher extends Activity {
         // The slider takes whatever width the buttons leave, so the
         // bar fits the phone in English and in German alike.
         bar.addView(opacity, new LinearLayout.LayoutParams(0, dp(36), 1f));
+        // Native -/+ = global size; Classic -/+ = selected control.
         Button smaller = padEditorButton("−");
-        smaller.setOnClickListener(v -> editor.adjustSelectedSize(0.9f));
+        smaller.setOnClickListener(v -> {
+            if (nativeEditor != null) nativeEditor.adjustScale(0.9f);
+            if (classicEditor != null) classicEditor.adjustSelectedSize(0.9f);
+        });
         bar.addView(smaller);
         Button bigger = padEditorButton("+");
-        bigger.setOnClickListener(v -> editor.adjustSelectedSize(1.1f));
+        bigger.setOnClickListener(v -> {
+            if (nativeEditor != null) nativeEditor.adjustScale(1.1f);
+            if (classicEditor != null) classicEditor.adjustSelectedSize(1.1f);
+        });
         bar.addView(bigger);
         Button reset = padEditorButton(getString(R.string.btn_pad_editor_reset));
-        reset.setOnClickListener(v -> { editor.resetCustom(); opacity.setProgress(80); });
+        reset.setOnClickListener(v -> {
+            if (nativeEditor != null) nativeEditor.resetCustom();
+            if (classicEditor != null) classicEditor.resetCustom();
+            opacity.setProgress(80);
+        });
         bar.addView(reset);
         Button cancel = padEditorButton(getString(R.string.btn_pad_editor_cancel));
         bar.addView(cancel);
@@ -1447,10 +1487,10 @@ public class Launcher extends Activity {
         bar.addView(done);
         // Hint under the bar, touch-transparent so controls under it
         // still drag. The bar itself is one 40dp row at the very top
-        // (bottom 42dp): the default LB/LT and RB/RT shoulder
-        // rectangles start well below it, so it never covers them.
+        // (bottom 42dp): the default top controls of both layouts
+        // start well below it, so it never covers them.
         TextView hint = new TextView(this);
-        hint.setText(R.string.pad_editor_title);
+        hint.setText(nativeLayout ? R.string.pad_editor_title_native : R.string.pad_editor_title);
         hint.setTextColor(CREAM_DIM);
         hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
         hint.setSingleLine(true);
@@ -1481,7 +1521,8 @@ public class Launcher extends Activity {
         }
         cancel.setOnClickListener(v -> closePadEditor());
         done.setOnClickListener(v -> {
-            editor.saveCustom();
+            if (nativeEditor != null) nativeEditor.saveCustom();
+            if (classicEditor != null) classicEditor.saveCustom();
             closePadEditor();
             showStatus(R.string.pad_editor_saved);
         });
