@@ -128,7 +128,7 @@ impl JitEngine {
         targets.dedup();
         let total = targets.len();
         let cached = self.cache_loaded_count.load(Ordering::Relaxed);
-        eprintln!("[aot] aot=on-device-v1 precompile start targets={total} cache_loaded={cached} cache=v{} (logical+CHAININFO+entry/runtime-entry+exports/TLS+direct-closure+jump-tables+EH/FH3/FH4/SEH+setjmp-resume+leaves/padding+vtable/RTTI/data/TLS-ptrs+reloc+loadcfg/CFG/longjmp+CRT-arrays-via-ptrs+exec-sections+mid-function; AOT-only, no JIT during gameplay)", cache::CACHE_VERSION);
+        eprintln!("[aot] aot=on-device-v2 aot-harvest-v2 precompile start targets={total} cache_loaded={cached} cache=v{} (logical+CHAININFO+entry/runtime-entry+exports/TLS+direct-closure+jump-tables+blind-RVA-runs+EH/FH3/FH4/SEH+setjmp-resume+leaves/padding+vtable/RTTI/data/TLS-ptrs+reloc+loadcfg/CFG/longjmp+CRT-arrays-via-ptrs+exec-sections+mid-function; AOT-only, no JIT during gameplay)", cache::CACHE_VERSION);
         let (ok, fail) = self.compile_targets(&targets);
         self.aot_locked.store(true, Ordering::Release);
         eprintln!("[aot] precompile done ok={ok} fail={fail} total={total} locked=1");

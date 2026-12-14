@@ -398,8 +398,9 @@ fn parse_resume_imports(
     code_hi: u64,
     dirs: &[(u32, u32)],
 ) -> (Vec<u64>, Vec<u64>) {
-    const NAMES: [&str; 6] = [
+    const NAMES: [&str; 8] = [
         "__intrinsic_setjmp", "_setjmp", "setjmp", "__setjmp", "_setjmp3", "__sigsetjmp",
+        "_setjmpex", "__intrinsic_setjmpex",
     ];
     let rd64 = |rva: u32| -> Option<u64> {
         slice.get(rva as usize..rva as usize + 8)
@@ -758,7 +759,9 @@ impl MappedPe {
                             // decode never reached them (MAX_INSNS split
                             // of a mega-function): compiled code then
                             // tail-dispatches there by exact address.
-                            if !internal || !decoded.block_starts.contains(&t) {
+                            // block_starts is NOT proof: targets are
+                            // inserted when queued, before decoding.
+                            if !internal || !decoded.instructions.contains_key(&t) {
                                 out.insert(t);
                             }
                         }
@@ -811,8 +814,9 @@ impl MappedPe {
                     | FlowControl::ConditionalBranch
             ) {
                 let n = ins.next_ip();
-                if n >= decoded.bound_lo && n < decoded.bound_hi
-                    && !decoded.instructions.contains_key(&n)
+                // No bound_hi check: a fallthrough past the logical
+                // range / exec-section clamp still tail-dispatches.
+                if !decoded.instructions.contains_key(&n)
                     && !self.is_logical_start(n)
                     && self.valid_leaf_entry(n)
                 {
@@ -889,10 +893,11 @@ impl MappedPe {
             })
         };
         for (i, ins) in insns.iter().enumerate() {
-            if ins.flow_control() != FlowControl::IndirectBranch || ins.op_count() != 1 {
+            if !matches!(ins.flow_control(), FlowControl::IndirectBranch | FlowControl::IndirectCall)
+                || ins.op_count() != 1 {
                 continue;
             }
-            let start = i.saturating_sub(24);
+            let start = i.saturating_sub(64);
             // jmp qword [base+idx*8+disp] / [idx*8+abs]: absolute pointer
             // table, no load to find.
             if ins.op_kind(0) == OpKind::Memory {
@@ -942,28 +947,37 @@ impl MappedPe {
                     a.op_count() >= 2
                         && a.op_kind(0) == OpKind::Register
                         && gpr_index(a.op_register(0)) == Some(jmp_reg)
-                        && ((a.mnemonic() == Mnemonic::Add
-                                && a.op_kind(1) == OpKind::Register
-                                && gpr_index(a.op_register(1)) == Some(base_reg))
-                            || (a.mnemonic() == Mnemonic::Lea
-                                && gpr_index(a.memory_base()) == Some(base_reg)))
+                        // Any register: the added base may differ from
+                        // the addressing base, and lea base/index may
+                        // be swapped (lea rcx,[rcx+rax]).
+                        && matches!(a.mnemonic(), Mnemonic::Add | Mnemonic::Lea)
                 });
                 if size < 8 && !has_add { continue; }
                 let signed = matches!(ld.mnemonic(), Mnemonic::Movsxd | Mnemonic::Movsx);
-                let table = lea.wrapping_add(ld.memory_displacement64());
-                self.harvest_table(entry, entry_logical, table, stride, size, signed, lea,
-                    bound(start, i, idx_reg), out);
-                break;
+                // The latest lea in address order may belong to a
+                // neighbouring block; also try the image base (the
+                // MSVC RVA shape). Validation rejects the wrong one,
+                // and older candidate loads are tried too (no break:
+                // a decoy load must not hide the real table).
+                for cand in [lea, self.base] {
+                    let table = cand.wrapping_add(ld.memory_displacement64());
+                    self.harvest_table(entry, entry_logical, table, stride, size, signed, cand,
+                        bound(start, i, idx_reg), out);
+                    if cand == self.base { break; }
+                }
             }
         }
     }
 
     /// Harvest one switch table: `size`-byte entries at `stride`, absolute
-    /// pointers (8) or RVA/signed offsets from `lea`. Scans the hinted
-    /// count, then keeps going while entries stay local (same logical
-    /// function, or near a leaf entry) so an undercounted cmp guard and
-    /// contiguous sibling tables are both covered; entries inside the
-    /// hinted count may be non-local code (cold-split cases).
+    /// pointers (8) or RVA/signed offsets from `lea`. The cmp hint is a
+    /// minimum, never a boundary, and locality is never required:
+    /// cold-split cases live in non-contiguous CHAININFO fragments, so
+    /// breaking at the first non-local entry (the CI110 failure class:
+    /// locked AOT, exact-address dispatch to an unharvested mid-function
+    /// case label) loses the rest of the table. Extra entries are
+    /// harmless (exact-address dispatch); stop only after 4 consecutive
+    /// implausible entries past the hint.
     #[allow(clippy::too_many_arguments)]
     fn harvest_table(
         &self,
@@ -977,7 +991,9 @@ impl MappedPe {
         count: Option<usize>,
         out: &mut BTreeSet<u64>,
     ) {
+        let _ = (entry, entry_logical);
         let hinted = count.unwrap_or(0).min(4096);
+        let mut invalid_streak = 0usize;
         for n in 0..4096usize {
             let Some(bytes) = self.slice_from(table + (n * stride) as u64, size) else { break };
             if bytes.len() < size { break; }
@@ -992,15 +1008,14 @@ impl MappedPe {
             } else {
                 lea.wrapping_add(v)
             };
-            let local = self.valid_leaf_entry(target)
-                && match entry_logical {
-                    Some((lo, hi)) => target >= lo && target < hi,
-                    None => target.abs_diff(entry) < 1_048_576,
-                };
-            if local || (n < hinted && self.valid_leaf_entry(target)) {
+            if self.valid_leaf_entry(target) {
                 out.insert(target);
-            } else if n >= hinted {
-                break;
+                invalid_streak = 0;
+            } else {
+                invalid_streak += 1;
+                if n >= hinted && invalid_streak >= 4 {
+                    break;
+                }
             }
         }
     }
@@ -1083,6 +1098,51 @@ impl MappedPe {
                 }
                 va += 8;
             }
+        }
+        // aot-harvest-v2: blind 32-bit RVA dispatch-table scan. MSVC
+        // switch tables are runs of u32 code RVAs in data
+        // (lea rax,__ImageBase; mov ecx,[rax+idx*4+tableRVA];
+        // add rcx,rax; jmp rcx), and the code pattern matcher can miss
+        // a table whole: dispatch block never direct-reachable in any
+        // decoded entry, guard on another register, shared jump tail,
+        // decoy load/lea, or a cold-split case truncating the run
+        // (CI110: locked AOT missed an exact mid-function case label
+        // with rax=image base, rcx=target). Runs of >= 3 consecutive
+        // valid code RVAs in non-executable sections need no decode or
+        // pattern assumptions and also cover call-reached RVA tables;
+        // >= 3 excludes .pdata (begin/end/unwind runs of 2) and scalar
+        // data. False positives only cost compile time: dispatch is
+        // exact-address, so an unused entry is never entered.
+        {
+            let before = set.len();
+            let mut runs = 0usize;
+            for &(lo, hi) in self.ro_ranges.iter().chain(self.rw_ranges.iter()) {
+                if self.exec_ranges.contains(&(lo, hi)) { continue; }
+                let Some(bytes) = self.slice_from(lo, (hi - lo) as usize) else { continue };
+                let mut run: Vec<u64> = Vec::new();
+                let mut off = ((lo + 3) & !3) - lo;
+                while (off as usize) + 4 <= bytes.len() {
+                    let o = off as usize;
+                    let v = u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap()) as u64;
+                    let t = self.base.wrapping_add(v);
+                    if v != 0 && self.contains_code(t) && self.valid_leaf_entry(t) {
+                        run.push(t);
+                    } else {
+                        if run.len() >= 3 {
+                            runs += 1;
+                            set.extend(run.iter().copied());
+                        }
+                        run.clear();
+                    }
+                    off += 4;
+                }
+                if run.len() >= 3 {
+                    runs += 1;
+                    set.extend(run.iter().copied());
+                }
+            }
+            eprintln!("[aot] aot-harvest-v2 rva-runs={runs} rva-new={} (blind u32 RVA dispatch tables, no pattern/decode assumption)",
+                set.len() - before);
         }
         // Closure rounds: decode the frontier in parallel, add new leaves,
         // repeat with only the new leaves as frontier.
@@ -1362,6 +1422,13 @@ mod tests {
         for (n, case) in [0x880u32, 0x890, 0x8a0].iter().enumerate() {
             w32(&mut img, 0x2500 + n * 4, *case);
         }
+        // aot-harvest-v2: RVA switch table no decoded code references
+        // (unreachable dispatch / cold case first); only the blind
+        // run scan can find these labels.
+        for rva in [0x1c00usize, 0x1c10, 0x1d00] { img[rva] = 0xc3; }
+        for (n, case) in [0x1d00u32, 0x1c00, 0x1c10].iter().enumerate() {
+            w32(&mut img, 0x2600 + n * 4, *case);
+        }
         w64(&mut img, 0x3000, BASE + 0x1200); // writable vtable leaf
         w64(&mut img, 0x3012, BASE + 0x1600); // unaligned DIR64-only leaf
         w32(&mut img, 0x2300, 0x3000);
@@ -1391,6 +1458,8 @@ mod tests {
             (0x1700, "export"), (0x1880, "jump table 0"), (0x1890, "jump table 1"),
             (0x18a0, "jump table 2"), (0x1a00, "EH handler"),
             (0x1b00, "SEH filter"), (0x1b10, "SEH jump"),
+            (0x1d00, "blind RVA cold case"), (0x1c00, "blind RVA case 1"),
+            (0x1c10, "blind RVA case 2"),
         ] {
             assert!(got.contains(&(BASE + rva)), "missing {what} 0x{rva:x}: {got:x?}");
         }
