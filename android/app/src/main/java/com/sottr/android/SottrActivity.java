@@ -3,10 +3,15 @@ package com.sottr.android;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Process;
+import android.os.SystemClock;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.os.VibratorManager;
 import android.hardware.input.InputManager;
 import android.util.DisplayMetrics;
 import android.util.Log;
@@ -99,12 +104,20 @@ public class SottrActivity extends SDLActivity {
 
     @Override protected void onResume() {
         super.onResume();
+        // sottr-rumble-v1: poll only while resumed; tick() also gates on focus.
+        rumbleResumed = true;
+        rumbleHandler.removeCallbacks(rumblePoll);
+        rumbleHandler.post(rumblePoll);
         refreshTouchVisibility("resume");
     }
 
     @Override protected void onPause() {
         // No owner/axis/key may survive into the background.
         if (padView != null) padView.clearInput("pause");
+        // sottr-rumble-v1: no vibration in the background, whatever the motors say.
+        rumbleResumed = false;
+        rumbleHandler.removeCallbacks(rumblePoll);
+        stopRumble();
         super.onPause();
     }
 
@@ -112,6 +125,8 @@ public class SottrActivity extends SDLActivity {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) refreshTouchVisibility("focus-gained");
         else if (padView != null) padView.clearInput("focus loss");
+        rumbleFocused = hasFocus;          // sottr-rumble-v1
+        if (!hasFocus) stopRumble();
     }
 
     /** Gamepad connected/disconnected name popup, top-right under the HUD pill. */
@@ -173,10 +188,144 @@ public class SottrActivity extends SDLActivity {
     static native long[] nativeBootStats();
     static native long[] nativeHudStats();
     static native String nativeHudBadge();
+    static native int nativeRumbleAmplitude();
+    static native void nativeRumbleInit(int present, int amplitude, int sdk);
+
+    /* ---- sottr-rumble-v1: gamepad motors -> phone vibrator ------------
+     * Ported from ROTTR rumble-v3. Native keeps only atomic motor state
+     * (xinput.c, XInput + WGI); this activity owns the Vibrator. A 25 ms
+     * main-looper poll (one JNI call, atomic loads, and the guest thread
+     * never attaches to the JVM or blocks on a binder call) turns it into
+     * vibration:
+     *  - bounded 200 ms one-shots renewed at 100 ms while the motors stay
+     *    nonzero, so if this poller or the process stops the effect ends
+     *    within the one-shot, and renewal lands before the effect ends;
+     *  - re-issued early only when the amplitude moves by 8/255 or more,
+     *    so a game calling XInputSetState every frame with a slow ramp
+     *    does not restart the actuator every frame (smaller moves are
+     *    picked up at the next renewal);
+     *  - zero motors cancel on the next poll (<=25 ms); pause, focus loss
+     *    and destroy cancel synchronously, and nothing vibrates while
+     *    backgrounded or unfocused even if the game left motors nonzero.
+     * Heavy-only (user 2026-12-15: strong/deadly/dangerous actions only,
+     * small and simple places must not rumble): native ignores raw
+     * amplitude below 128 completely, no floor/boost, and rescales only
+     * the passed 128..255 -> 80..255; counters/maxima in runtime.log.
+     * Zero/below-threshold cancels on the next 25 ms poll, so duration
+     * follows the game. Game activity only: no launcher, menu-UI or
+     * touch-button haptics of our own. As in ROTTR the target is always
+     * the phone; a physical pad's own motors are not driven.
+     * No amplitude control: same on/off behaviour at DEFAULT_AMPLITUDE.
+     * No vibrator or any failure: logged once, rumble off, never a crash. */
+    private static final long RUMBLE_POLL_MS = 25;
+    private static final long RUMBLE_ONESHOT_MS = 200;
+    private static final long RUMBLE_RENEW_MS = 100;
+    private static final int RUMBLE_REISSUE_DELTA = 8;
+    private Vibrator vibrator;
+    private boolean rumbleAmplitude;
+    private boolean rumbleResumed;
+    private boolean rumbleFocused = true;
+    private boolean rumbleErrorLogged;
+    private boolean rumbleFirstLogged;
+    private int rumbleCurrent;          // amplitude now playing, 0 = off
+    private long rumbleIssuedMs;
+    private final Handler rumbleHandler = new Handler(Looper.getMainLooper());
+    private final Runnable rumblePoll = new Runnable() {
+        @Override public void run() {
+            rumbleTick();
+            if (rumbleResumed) rumbleHandler.postDelayed(this, RUMBLE_POLL_MS);
+        }
+    };
+
+    private void initRumble() {
+        try {
+            if (Build.VERSION.SDK_INT >= 31) {
+                VibratorManager vm = (VibratorManager) getSystemService(VIBRATOR_MANAGER_SERVICE);
+                vibrator = vm != null ? vm.getDefaultVibrator() : null;
+            } else {
+                vibrator = (Vibrator) getSystemService(VIBRATOR_SERVICE);
+            }
+            if (vibrator != null && !vibrator.hasVibrator()) vibrator = null;
+            rumbleAmplitude = vibrator != null && vibrator.hasAmplitudeControl();
+        } catch (Throwable t) {
+            vibrator = null;
+            Log.w("SOTTRRecomp", "[rumble] sottr-rumble-v1 vibrator lookup failed: " + t);
+        }
+        Log.i("SOTTRRecomp", "[rumble] sottr-rumble-v1 vibrator=" + (vibrator != null ? 1 : 0)
+                + " amplitude-control=" + (rumbleAmplitude ? 1 : 0)
+                + " heavy-only threshold=128");
+        try {
+            nativeRumbleInit(vibrator != null ? 1 : 0, rumbleAmplitude ? 1 : 0,
+                    Build.VERSION.SDK_INT);
+        } catch (Throwable t) {
+            Log.w("SOTTRRecomp", "[rumble] sottr-rumble-v1 native init failed: " + t);
+        }
+    }
+
+    private void stopRumble() {
+        rumbleCurrent = 0;
+        if (vibrator == null) return;
+        try { vibrator.cancel(); } catch (Throwable ignored) { }
+    }
+
+    private void rumbleTick() {
+        if (vibrator == null) return;
+        if (!rumbleResumed || !rumbleFocused) {
+            if (rumbleCurrent != 0) stopRumble();
+            return;
+        }
+        int amp;
+        try {
+            amp = nativeRumbleAmplitude();
+        } catch (Throwable t) {
+            if (!rumbleErrorLogged) {
+                rumbleErrorLogged = true;
+                Log.w("SOTTRRecomp", "[rumble] sottr-rumble-v1 native poll failed, rumble off: " + t);
+            }
+            stopRumble();
+            vibrator = null;
+            return;
+        }
+        if (amp < 0) amp = 0;
+        if (amp > 255) amp = 255;
+        int nativeAmp = amp;
+        // Native already applied heavy-only threshold/scale; on/off
+        // actuators keep one level so a ramp cannot churn re-issues.
+        if (amp > 0 && !rumbleAmplitude) amp = 255;
+        if (nativeAmp > 0 && !rumbleFirstLogged) {
+            rumbleFirstLogged = true;
+            Log.i("SOTTRRecomp", "[rumble] sottr-rumble-v1 first nonzero native-amplitude="
+                    + nativeAmp + " phone-amplitude=" + amp
+                    + " amplitude-control=" + (rumbleAmplitude ? 1 : 0)
+                    + " (raw motors in runtime.log first nonzero line)");
+        }
+        if (amp == 0) {
+            if (rumbleCurrent != 0) stopRumble();
+            return;
+        }
+        long now = SystemClock.uptimeMillis();
+        if (rumbleCurrent != 0
+                && Math.abs(amp - rumbleCurrent) < RUMBLE_REISSUE_DELTA
+                && now - rumbleIssuedMs < RUMBLE_RENEW_MS) return;
+        try {
+            vibrator.vibrate(VibrationEffect.createOneShot(RUMBLE_ONESHOT_MS,
+                    rumbleAmplitude ? amp : VibrationEffect.DEFAULT_AMPLITUDE));
+            rumbleCurrent = amp;
+            rumbleIssuedMs = now;
+        } catch (Throwable t) {
+            if (!rumbleErrorLogged) {
+                rumbleErrorLogged = true;
+                Log.w("SOTTRRecomp", "[rumble] sottr-rumble-v1 vibrate failed, rumble off: " + t);
+            }
+            stopRumble();
+            vibrator = null;
+        }
+    }
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         if (mSurface == null) return;
+        initRumble();   // sottr-rumble-v1; polling starts in onResume
         android.content.Intent in = getIntent();
         SharedPreferences prefs = getSharedPreferences(Launcher.PREFS, MODE_PRIVATE);
         // sottr-native-touch-v1: intent extra wins, else the saved
@@ -417,6 +566,9 @@ public class SottrActivity extends SDLActivity {
 
     @Override protected void onDestroy() {
         bootHandler.removeCallbacks(bootPoll);
+        rumbleResumed = false;             // sottr-rumble-v1
+        rumbleHandler.removeCallbacks(rumblePoll);
+        stopRumble();
         padHandler.removeCallbacks(hidePadPopup);
         padHandler.removeCallbacks(touchStartupConfirm);
         if (inputManager != null) inputManager.unregisterInputDeviceListener(gamepadListener);

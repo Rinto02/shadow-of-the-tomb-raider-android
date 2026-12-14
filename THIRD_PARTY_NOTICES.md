@@ -44,6 +44,11 @@ Building the Android APK fetches and links the following open-source third-party
 - **License**: Apache License 2.0 OR GPL-2.0-or-later (used here under Apache-2.0)
 - **Usage**: Optional Vulkan frame generation (x2/x3/x4, off by default) in the DXVK presenter hook (`gfx/dxvk/zerofg_presenter.cpp`); fetched pinned at build time into `third_party/ZeroFG`, never committed. Verified generating frames on device (v1.0.2, 2026-12-13, log `sottr-log-20261213-153015`: `ZeroFG ready 960x448 format 37 x2`, 1201 generated frames).
 
+## Noto Sans SemiBold
+- **Project**: Google Noto Fonts
+- **License**: SIL Open Font License 1.1 (`android/app/src/main/assets/fonts/NotoSans-OFL.txt`)
+- **Usage**: The one bundled font for all dynamic launcher labels (`android/app/src/main/assets/fonts/NotoSans-SemiBold.ttf`).
+
 ## Game Trademarks & Copyright
 *Shadow of the Tomb Raider*, *Tomb Raider*, and *Lara Croft* are trademarks of Square Enix Limited. This is an independent, unofficial open-source compatibility project and is not affiliated with or endorsed by Square Enix, Eidos Montréal, Crystal Dynamics, or Nixxes. You must own a legal PC copy of the game to supply the game files.
 

@@ -333,4 +333,13 @@ int hp_rp_mode(void)
     return m;
 }
 
+/* sottr-pipe-cache-merge-v1: sparse always-on cache diagnostics from the
+ * patched DXVK (gfx/dxvk/prepare.py). Logger::warn/info never reach the
+ * exported log in release (DXVK_LOG_LEVEL=none, HP_DXVK_LOG=error), which is
+ * why the CI113 log could not show cache load/save at all. */
+void hp_cache_diag(const char *line)
+{
+    if (line && *line) w64_log_error("%s", line);
+}
+
 const char *hp_userdir(void) { return w64_userdir; }
