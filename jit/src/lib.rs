@@ -6,13 +6,14 @@ pub mod arena;
 pub mod cache;
 pub mod cpu;
 pub mod decoder;
+pub mod guard;
 pub mod lower;
 pub mod lower_ext;
 pub mod memory;
 pub mod sha256;
 
 use crate::arena::{CodeTable, WxArena};
-use crate::cache::{DiskCache, FLAG_EH};
+use crate::cache::{DiskCache, FAIL_COMPILE, FAIL_DECODE, FAIL_PANIC, FAIL_RELOC, FLAG_EH};
 use crate::cpu::*;
 use crate::decoder::MappedPe;
 use core::ffi::{c_char, c_void, CStr};
@@ -32,6 +33,23 @@ struct JitEngine {
     /// Boot-overlay progress for the current precompile batch.
     aot_done: AtomicU64,
     aot_total: AtomicU64,
+    /// Sparse per-target failure diagnostics (first 50 detailed).
+    fail_logged: AtomicUsize,
+}
+
+enum CompileOutcome {
+    Ok((SeNtFn64, bool)),
+    Fail,
+    Panic,
+    NegSkipped,
+}
+
+#[derive(Default)]
+struct BatchStats {
+    ok: usize,
+    fail: usize,
+    panics: usize,
+    neg_skipped: usize,
 }
 
 impl JitEngine {
@@ -47,6 +65,7 @@ impl JitEngine {
             aot_miss_count: AtomicU64::new(0),
             aot_done: AtomicU64::new(0),
             aot_total: AtomicU64::new(0),
+            fail_logged: AtomicUsize::new(0),
         }
     }
 
@@ -82,13 +101,18 @@ impl JitEngine {
     /// target is skipped and counted, never failing the batch. Bounded
     /// at 6 workers (Cranelift state per worker is the peak-RAM term;
     /// decode-only harvest closure may use more) in 256-target claims.
-    fn compile_targets(&self, targets: &[u64]) -> (usize, usize) {
+    fn compile_targets(&self, targets: &[u64]) -> BatchStats {
         let total = targets.len();
         self.aot_done.store(0, Ordering::Relaxed);
         self.aot_total.store(total as u64, Ordering::Relaxed);
+        // Pre-warm shared ISA so first-use init never lands inside a
+        // per-target panic catch.
+        let _ = lower::host_isa();
         let next = AtomicUsize::new(0);
         let ok = AtomicUsize::new(0);
         let fail = AtomicUsize::new(0);
+        let panics = AtomicUsize::new(0);
+        let neg = AtomicUsize::new(0);
         let jobs = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 6);
         std::thread::scope(|scope| {
             for _ in 0..jobs {
@@ -97,10 +121,21 @@ impl JitEngine {
                     if start >= total { break; }
                     let chunk = &targets[start..(start + 256).min(total)];
                     for &t in chunk {
-                        if self.nt_table.get_tagged(t).is_some() || self.compile_target(t).is_some() {
+                        if self.nt_table.get_tagged(t).is_some() {
                             ok.fetch_add(1, Ordering::Relaxed);
-                        } else {
-                            fail.fetch_add(1, Ordering::Relaxed);
+                            continue;
+                        }
+                        match self.compile_target_outcome(t) {
+                            CompileOutcome::Ok(_) => { ok.fetch_add(1, Ordering::Relaxed); }
+                            CompileOutcome::Fail => { fail.fetch_add(1, Ordering::Relaxed); }
+                            CompileOutcome::Panic => {
+                                fail.fetch_add(1, Ordering::Relaxed);
+                                panics.fetch_add(1, Ordering::Relaxed);
+                            }
+                            CompileOutcome::NegSkipped => {
+                                fail.fetch_add(1, Ordering::Relaxed);
+                                neg.fetch_add(1, Ordering::Relaxed);
+                            }
                         }
                     }
                     let prev = self.aot_done.fetch_add(chunk.len() as u64, Ordering::Relaxed);
@@ -111,7 +146,12 @@ impl JitEngine {
                 });
             }
         });
-        (ok.load(Ordering::Relaxed), fail.load(Ordering::Relaxed))
+        BatchStats {
+            ok: ok.load(Ordering::Relaxed),
+            fail: fail.load(Ordering::Relaxed),
+            panics: panics.load(Ordering::Relaxed),
+            neg_skipped: neg.load(Ordering::Relaxed),
+        }
     }
 
     /// Precompile every harvested target of all loaded images, then
@@ -128,43 +168,105 @@ impl JitEngine {
         targets.dedup();
         let total = targets.len();
         let cached = self.cache_loaded_count.load(Ordering::Relaxed);
-        eprintln!("[aot] aot=on-device-v2 aot-harvest-v2 precompile start targets={total} cache_loaded={cached} cache=v{} (logical+CHAININFO+entry/runtime-entry+exports/TLS+direct-closure+jump-tables+blind-RVA-runs+EH/FH3/FH4/SEH+setjmp-resume+leaves/padding+vtable/RTTI/data/TLS-ptrs+reloc+loadcfg/CFG/longjmp+CRT-arrays-via-ptrs+exec-sections+mid-function; AOT-only, no JIT during gameplay)", cache::CACHE_VERSION);
-        let (ok, fail) = self.compile_targets(&targets);
+        eprintln!("[aot] aot=on-device-v3 aot-harvest-v2 aot-compile-v3 precompile start targets={total} cache_loaded={cached} cache=v{} (logical+CHAININFO+entry/runtime-entry+exports/TLS+direct-closure+jump-tables+blind-RVA-runs+EH/FH3/FH4/SEH+setjmp-resume+leaves/padding+vtable/RTTI/data/TLS-ptrs+reloc+loadcfg/CFG/longjmp+CRT-arrays-via-ptrs+exec-sections+mid-function; AOT-only, no JIT during gameplay)", cache::CACHE_VERSION);
+        let st = self.compile_targets(&targets);
         self.aot_locked.store(true, Ordering::Release);
-        eprintln!("[aot] precompile done ok={ok} fail={fail} total={total} locked=1");
+        eprintln!("[aot] precompile done ok={} fail={} panics={} neg_skipped={} total={total} locked=1 (aot-compile-v3 per-target isolation)", st.ok, st.fail, st.panics, st.neg_skipped);
         let (caps, tso, lrcpc, ldapr) = lower::cpu_perf_v2_stats();
         eprintln!("[cpu] cpu-perf-v2 caps=c{caps} tso=t{tso} lrcpc={} ldar->ldapr={ldapr} (in-memory rewrite; 0 with lrcpc=1 means it did not match Cranelift output)", lrcpc as u32);
     }
 
     fn compile_target(&self, target: u64) -> Option<(SeNtFn64, bool)> {
-        if let Some(hit) = self.nt_table.get_tagged(target) {
-            return Some(hit);
+        match self.compile_target_outcome(target) {
+            CompileOutcome::Ok(v) => Some(v),
+            _ => None,
         }
+    }
 
+    fn log_fail(&self, kind: &str, target: u64, err: &str) {
+        if self.fail_logged.fetch_add(1, Ordering::Relaxed) < 50 {
+            eprintln!("[aot] {kind} target=0x{target:x} err={err}");
+        }
+    }
+
+    fn record_failed(&self, cacheable: bool, target: u64, reason: u32) {
+        if cacheable {
+            if let Ok(g) = self.cache.read() {
+                if let Some(ref dc) = *g {
+                    dc.record_failed(target, reason);
+                }
+            }
+        }
+    }
+
+    fn compile_target_outcome(&self, target: u64) -> CompileOutcome {
+        if let Some(hit) = self.nt_table.get_tagged(target) {
+            return CompileOutcome::Ok(hit);
+        }
         let imgs = self.images.read().unwrap();
-        let pe = imgs.iter().find(|p| p.contains_code(target))?;
+        let Some(pe) = imgs.iter().find(|p| p.contains_code(target)) else {
+            return CompileOutcome::Fail;
+        };
         let has_eh = pe.is_eh_entry(target);
         let cacheable = pe.cacheable;
+        if cacheable {
+            if let Ok(g) = self.cache.read() {
+                if g.as_ref().map(|dc| dc.is_failed(target)).unwrap_or(false) {
+                    return CompileOutcome::NegSkipped;
+                }
+            }
+        }
 
-        let decoded = match decoder::decode_function(pe, target, 0) {
-            Ok(d) => d,
+        // aot-compile-v3: isolate exactly the pure decode+lower step.
+        // Harvested targets are untrusted (blind RVA false positives);
+        // a panic there is a counted fail, never an abort (CI111).
+        // Cache/arena/table infrastructure below stays outside the
+        // catch so a poisoned lock remains fatal, not a silent cascade.
+        // A reader panic does not poison the images RwLock.
+        let step = guard::catch(|| {
+            let decoded = decoder::decode_function(pe, target, 0)
+                .map_err(|e| (FAIL_DECODE, e))?;
+            lower::compile_function(&decoded, 0, true)
+                .map_err(|e| (FAIL_COMPILE, e))
+        });
+        let compiled = match step {
+            Ok(Ok(c)) => c,
+            Ok(Err((reason, e))) => {
+                self.log_fail(if reason == FAIL_DECODE { "decode_err" } else { "compile_err" }, target, &e);
+                drop(imgs);
+                self.record_failed(cacheable, target, reason);
+                return CompileOutcome::Fail;
+            }
             Err(e) => {
-                eprintln!("[jit] decode_err target=0x{target:x} err={e}");
-                return None;
+                self.log_fail("compile_panic", target, &e);
+                drop(imgs);
+                self.record_failed(cacheable, target, FAIL_PANIC);
+                return CompileOutcome::Panic;
             }
         };
+        drop(imgs);
 
-        let compiled = match lower::compile_function(&decoded, 0, true) {
-            Ok(c) => c,
-            Err(e) => {
-                eprintln!("[jit] compile_err target=0x{target:x} err={e}");
-                return None;
-            }
-        };
+        // Validate before appending: a record the loader would break
+        // on (bad relocs / size limits) must never reach the file and
+        // truncate every later record on next open.
+        if compiled.bytes.is_empty()
+            || compiled.bytes.len() > 4 * 1024 * 1024
+            || compiled.relocs.len() > 65536
+        {
+            self.log_fail("reloc_err", target, "record size limits");
+            self.record_failed(cacheable, target, FAIL_RELOC);
+            return CompileOutcome::Fail;
+        }
+        let mut patched = compiled.bytes.clone();
+        if let Err(e) = lower::patch_relocs(&mut patched, &compiled.relocs) {
+            self.log_fail("reloc_err", target, &e);
+            self.record_failed(cacheable, target, FAIL_RELOC);
+            return CompileOutcome::Fail;
+        }
 
-        // Persist unpatched template bytes + relocs before patching. Only
-        // the main image: the cache file is keyed by its hash+size, so a
-        // guest DLL record there could go stale when only the DLL changes.
+        // Persist unpatched template bytes + relocs. Only the main
+        // image: the cache file is keyed by its hash+size, so a guest
+        // DLL record there could go stale when only the DLL changes.
         if cacheable { if let Ok(cache_guard) = self.cache.read() {
             if let Some(ref dc) = *cache_guard {
                 let flags = if has_eh { FLAG_EH } else { 0 };
@@ -172,25 +274,20 @@ impl JitEngine {
             }
         } }
 
-        let mut patched = compiled.bytes;
-        if let Err(e) = lower::patch_relocs(&mut patched, &compiled.relocs) {
-            eprintln!("[jit] reloc_err target=0x{target:x} err={e}");
-            return None;
-        }
-
         // Concurrent-safe W^X emit: never toggles PROT_EXEC off any page with live code.
+        // Arena failure is transient/infrastructure: not negative-cached.
         let ptr = match self.arena.emit_live(&patched) {
             Ok(p) => p,
             Err(e) => {
-                eprintln!("[jit] arena_err target=0x{target:x} err={e}");
-                return None;
+                self.log_fail("arena_err", target, &e);
+                return CompileOutcome::Fail;
             }
         };
 
         let func: SeNtFn64 = unsafe { core::mem::transmute(ptr) };
         self.nt_table.insert_tagged(target, func, has_eh);
         self.compiled_count.fetch_add(1, Ordering::Relaxed);
-        Some((func, has_eh))
+        CompileOutcome::Ok((func, has_eh))
     }
 }
 
@@ -323,8 +420,8 @@ pub unsafe extern "C" fn w64_jit_add_image(
         // is never dropped. (No guest DLL maps today: modules_lazy.c
         // lists only the exe and LoadLibrary returns host modules.)
         let total = targets.len();
-        let (ok, fail) = eng.compile_targets(&targets);
-        eprintln!("[aot] add_image base=0x{image_base:x} precompiled ok={ok} fail={fail} total={total} locked=1");
+        let st = eng.compile_targets(&targets);
+        eprintln!("[aot] add_image base=0x{image_base:x} precompiled ok={} fail={} panics={} total={total} locked=1", st.ok, st.fail, st.panics);
     }
     0
 }

@@ -1116,6 +1116,8 @@ impl MappedPe {
         {
             let before = set.len();
             let mut runs = 0usize;
+            let mut slots = 0usize;
+            let mut utf16_runs = 0usize;
             for &(lo, hi) in self.ro_ranges.iter().chain(self.rw_ranges.iter()) {
                 if self.exec_ranges.contains(&(lo, hi)) { continue; }
                 let Some(bytes) = self.slice_from(lo, (hi - lo) as usize) else { continue };
@@ -1130,6 +1132,12 @@ impl MappedPe {
                     } else {
                         if run.len() >= 3 {
                             runs += 1;
+                            slots += run.len();
+                            if run.iter().all(|&t| { let v = t.wrapping_sub(self.base) as u32;
+                                let b = v.to_le_bytes();
+                                b[1] == 0 && b[3] == 0 && (0x20..=0x7e).contains(&b[0]) && (0x20..=0x7e).contains(&b[2]) }) {
+                                utf16_runs += 1;
+                            }
                             set.extend(run.iter().copied());
                         }
                         run.clear();
@@ -1138,10 +1146,11 @@ impl MappedPe {
                 }
                 if run.len() >= 3 {
                     runs += 1;
+                    slots += run.len();
                     set.extend(run.iter().copied());
                 }
             }
-            eprintln!("[aot] aot-harvest-v2 rva-runs={runs} rva-new={} (blind u32 RVA dispatch tables, no pattern/decode assumption)",
+            eprintln!("[aot] aot-harvest-v2 rva-runs={runs} rva-slots={slots} rva-utf16-runs={utf16_runs} rva-new={} (blind u32 RVA dispatch tables, no pattern/decode assumption; not tightened: no blind filter provably keeps every real table)",
                 set.len() - before);
         }
         // Closure rounds: decode the frontier in parallel, add new leaves,
@@ -1156,7 +1165,12 @@ impl MappedPe {
                     scope.spawn(move || {
                         let mut out = BTreeSet::new();
                         for &entry in part {
-                            self.scan_entry_targets(entry, &mut out);
+                            // aot-compile-v3: under panic=unwind a decode
+                            // panic must lose one entry, not (via
+                            // join().unwrap_or_default()) a whole chunk.
+                            let _ = crate::guard::catch(|| {
+                                self.scan_entry_targets(entry, &mut out);
+                            });
                         }
                         out
                     })

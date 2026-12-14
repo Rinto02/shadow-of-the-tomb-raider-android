@@ -496,7 +496,7 @@ public class Launcher extends Activity {
         sb.append("=== Shadow of the Tomb Raider Android Diagnostic Header ===\n");
         sb.append("App: v").append(BuildConfig.VERSION_NAME)
           .append(" (code ").append(BuildConfig.VERSION_CODE)
-          .append(", on-device AOT aot=on-device-v2 aot-harvest-v2 sottrjit-v7 sync-transition-v1 code-l1=8192 com-cache=512 hud=5ms registry=loaded)").append(")\n");
+          .append(", on-device AOT aot=on-device-v3 aot-harvest-v2 aot-compile-v3 sottrjit-v7 sync-transition-v1 code-l1=8192 com-cache=512 hud=5ms registry=loaded)").append(")\n");
         sb.append("Device: ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL)
           .append(" (Android ").append(Build.VERSION.RELEASE).append(" / API ").append(Build.VERSION.SDK_INT);
         if (Build.VERSION.SDK_INT >= 31 && Build.SOC_MODEL != null && !Build.SOC_MODEL.isEmpty()) {

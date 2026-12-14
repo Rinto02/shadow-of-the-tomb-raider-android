@@ -65,6 +65,10 @@ export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
 # nothing changed and recompiles only changed crates/files otherwise.
 # (The old skip-if-.a-exists check would silently ship a stale JIT when a
 # restored cache predated a Rust source change.)
+# Host synthetic tests, RELEASE profile on purpose: dev defaults to
+# panic=unwind, so only --release proves aot-compile-v3 per-target
+# catch_unwind works with the shipped profile.
+(cd jit && cargo test --release --lib)
 (cd jit && cargo build --release --target aarch64-linux-android --lib)
 
 if [ "$MODE" = "aot" ]; then

@@ -917,7 +917,7 @@ pub fn aarch64_android_isa() -> &'static dyn cranelift_codegen::isa::TargetIsa {
     ISA.get_or_init(|| aarch64_android_isa_with_caps(0)).as_ref()
 }
 
-fn host_isa() -> &'static dyn cranelift_codegen::isa::TargetIsa {
+pub(crate) fn host_isa() -> &'static dyn cranelift_codegen::isa::TargetIsa {
     static ISA: OnceLock<std::sync::Arc<dyn cranelift_codegen::isa::TargetIsa>> = OnceLock::new();
     ISA.get_or_init(|| {
         let mut fb = settings::builder();
@@ -2210,6 +2210,26 @@ impl<'a, 'b> Lowerer<'a, 'b> {
         }
     }
 
+    /// Fail-closed runtime stop with exact PC & mnemonic ID (no silent
+    /// miscompilation). Compiles and caches; only stops if executed.
+    fn emit_unsupported(&mut self, ins: &Instruction) -> bool {
+        let pc = ins.ip();
+        if std::env::var_os("SOTTR_JIT_VERBOSE").is_some() {
+            let mut fmt = IntelFormatter::new();
+            let mut text = String::new();
+            fmt.format(ins, &mut text);
+            eprintln!("se64_jit_unlowered pc=0x{pc:x} ins=\"{text}\"");
+        }
+        self.flush_state_to_cpu();
+        let fn_addr = self.helper_ptr(HelperId::Unsupported);
+        let pc_v = self.b.ins().iconst(types::I64, pc as i64);
+        let mid = self.b.ins().iconst(types::I32, ins.mnemonic() as u32 as i64);
+        let call = self.b.ins().call_indirect(self.sig_unsupported, fn_addr, &[self.cpu, pc_v, mid]);
+        let rc = self.b.inst_results(call)[0];
+        self.b.ins().return_(&[rc]);
+        true
+    }
+
     /// Lower a single instruction. Returns `true` if this instruction terminated the Cranelift block.
     fn lower_insn(&mut self, ins: &Instruction, stop_pc: u64) -> Result<bool, String> {
         let pc = ins.ip();
@@ -2227,6 +2247,32 @@ impl<'a, 'b> Lowerer<'a, 'b> {
         }
 
         let m = ins.mnemonic();
+        // aot-compile-v3 register whitelist. Dispatch below is by
+        // mnemonic only, but most packed-integer mnemonics also have
+        // a no-66 MMX form (CI111: blind-harvest bytes decoded to an
+        // MMX MOVD store and aborted precompile on
+        // xmm_index(MM).unwrap()), Mov covers CR/DR, and arbitrary
+        // harvested bytes can name K/YMM/ZMM/TMM too. Anything whose
+        // explicit register operands are not GPR / XMM0-15 / segment
+        // / ST / BND takes the fail-closed unsupported stub: the
+        // target still compiles and caches, and only stops if that
+        // block actually executes (an Err here would lose the whole
+        // function to a cold/dead MMX block).
+        for op in 0..ins.op_count() {
+            if ins.op_kind(op) == OpKind::Register {
+                let r = ins.op_register(op);
+                let ok = gpr_info(r).is_some()
+                    || xmm_index(r).is_some()
+                    || matches!(r, Register::CS | Register::DS | Register::ES | Register::FS
+                        | Register::GS | Register::SS | Register::RIP | Register::EIP
+                        | Register::ST0 | Register::ST1 | Register::ST2 | Register::ST3
+                        | Register::ST4 | Register::ST5 | Register::ST6 | Register::ST7
+                        | Register::BND0 | Register::BND1 | Register::BND2 | Register::BND3);
+                if !ok {
+                    return Ok(self.emit_unsupported(ins));
+                }
+            }
+        }
         match m {
             Mnemonic::Nop | Mnemonic::Fnop | Mnemonic::Prefetcht0 | Mnemonic::Prefetcht1
             | Mnemonic::Prefetcht2 | Mnemonic::Prefetchnta | Mnemonic::Prefetchw
@@ -3763,21 +3809,7 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                 if let Some(ended) = self.lower_ext_insn(ins)? {
                     return Ok(ended);
                 }
-                // Fail-closed runtime stop with exact PC & mnemonic ID (no silent miscompilation).
-                if std::env::var_os("SOTTR_JIT_VERBOSE").is_some() {
-                    let mut fmt = IntelFormatter::new();
-                    let mut text = String::new();
-                    fmt.format(ins, &mut text);
-                    eprintln!("se64_jit_unlowered pc=0x{pc:x} ins=\"{text}\"");
-                }
-                self.flush_state_to_cpu();
-                let fn_addr = self.helper_ptr(HelperId::Unsupported);
-                let pc_v = self.b.ins().iconst(types::I64, pc as i64);
-                let mid = self.b.ins().iconst(types::I32, m as u32 as i64);
-                let call = self.b.ins().call_indirect(self.sig_unsupported, fn_addr, &[self.cpu, pc_v, mid]);
-                let rc = self.b.inst_results(call)[0];
-                self.b.ins().return_(&[rc]);
-                return Ok(true);
+                return Ok(self.emit_unsupported(ins));
             }
         }
     }
@@ -4494,5 +4526,24 @@ mod tests {
         });
         assert_eq!(xmm_f32(&c, 0), [1.25, -2.5, 3.75, 4.0]);
         assert_eq!(xmm_u32(&c, 15), [0xDEAD_BEEF, 0xCAFE_BABE, 0x1234_5678, 0x9ABC_DEF0]);
+    }
+
+    #[test]
+    fn mmx_and_cr_targets_compile_to_stub_not_panic() {
+        // CI111 class: valid encodings, non-XMM/GPR registers.
+        // Each must compile (unsupported stub), never panic.
+        for code in [
+            &[0x0F, 0x7E, 0x01, 0xC3][..], // movd [rcx], mm0 (lower.rs:3223)
+            &[0x0F, 0x6F, 0x01, 0xC3][..], // movq mm0, [rcx]
+            &[0x0F, 0xEF, 0xC0, 0xC3][..], // pxor mm0, mm0
+            &[0x0F, 0x38, 0x00, 0xC0, 0xC3][..], // pshufb mm0, mm0 (SSSE3 MMX)
+            &[0x0F, 0x20, 0xC0, 0xC3][..], // mov rax, cr0
+            &[0x0F, 0x22, 0xC0, 0xC3][..], // mov cr0, rax
+        ] {
+            let decoded = decode_snippet(code);
+            let compiled = compile_function(&decoded, 0, true)
+                .unwrap_or_else(|e| panic!("{code:02x?} must stub-compile: {e}"));
+            assert!(!compiled.bytes.is_empty());
+        }
     }
 }

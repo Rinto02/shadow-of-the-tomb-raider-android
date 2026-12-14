@@ -12,6 +12,7 @@ use crate::memory::HELPER_COUNT;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::collections::HashSet;
 use std::sync::Mutex;
 
 pub const CACHE_MAGIC: &[u8; 8] = b"SOTTRJT7";
@@ -24,6 +25,74 @@ pub const CACHE_VERSION: u32 = 7;
 pub const RECORD_MAGIC: u32 = 0x5245_4331; // "REC1"
 
 pub const FLAG_EH: u32 = 4;
+
+/// Negative cache (aot-compile-v3): deterministic target-intrinsic
+/// failures (decode/lower Err or panic, reloc Err) in a sibling
+/// `-fail.bin`, so thousands of blind-harvest false positives are not
+/// re-lowered every launch. Keyed by a compiler revision hashed from
+/// the decode/lower sources + Cargo.lock (build.rs), NOT
+/// CACHE_VERSION: any compiler change retries failures while positive
+/// records stay valid. Never records arena/IO/missing-image failures.
+pub const FAIL_MAGIC: &[u8; 8] = b"SOTTRFL1";
+pub const FAIL_RECORD_MAGIC: u32 = 0x4641_4C31; // "FAL1"
+pub const FAIL_DECODE: u32 = 1;
+pub const FAIL_COMPILE: u32 = 2;
+pub const FAIL_PANIC: u32 = 3;
+pub const FAIL_RELOC: u32 = 4;
+
+pub fn compiler_rev() -> u64 {
+    env!("SOTTR_COMPILER_REV").parse().unwrap_or(0)
+}
+
+struct FailState {
+    set: HashSet<u64>,
+    writer: Option<File>,
+}
+
+fn open_fail_cache(path: &Path, pe_size: u64) -> FailState {
+    let mut set = HashSet::new();
+    let mut valid_len = 0u64;
+    if let Ok(mut f) = File::open(path) {
+        let mut hdr = [0u8; 24];
+        if f.read_exact(&mut hdr).is_ok()
+            && &hdr[0..8] == FAIL_MAGIC
+            && u64::from_le_bytes(hdr[8..16].try_into().unwrap()) == compiler_rev()
+            && u64::from_le_bytes(hdr[16..24].try_into().unwrap()) == pe_size
+        {
+            valid_len = 24;
+            let mut rec = [0u8; 16];
+            while set.len() < 1_000_000 && f.read_exact(&mut rec).is_ok() {
+                if u32::from_le_bytes(rec[0..4].try_into().unwrap()) != FAIL_RECORD_MAGIC {
+                    break;
+                }
+                set.insert(u64::from_le_bytes(rec[4..12].try_into().unwrap()));
+                valid_len += 16;
+            }
+        }
+    }
+    let writer = if valid_len > 0 {
+        let mut f = OpenOptions::new().read(true).write(true).open(path).ok();
+        if let Some(ref mut file) = f {
+            let _ = file.set_len(valid_len); // drop torn tail
+            let _ = file.seek(SeekFrom::End(0));
+        }
+        f
+    } else {
+        set.clear();
+        let mut f = OpenOptions::new().create(true).truncate(true).write(true).open(path).ok();
+        if let Some(ref mut file) = f {
+            let mut hdr = [0u8; 24];
+            hdr[0..8].copy_from_slice(FAIL_MAGIC);
+            hdr[8..16].copy_from_slice(&compiler_rev().to_le_bytes());
+            hdr[16..24].copy_from_slice(&pe_size.to_le_bytes());
+            if file.write_all(&hdr).is_err() {
+                f = None;
+            }
+        }
+        f
+    };
+    FailState { set, writer }
+}
 
 /// Streaming writer for large ASLR-safe relocatable ARM64 AOT bundles so even 300k+
 /// functions (e.g. full `SOTTR.exe`) build in < 2 GB RAM on modest host machines.
@@ -196,6 +265,7 @@ fn load_cache_file(
 pub struct DiskCache {
     path: PathBuf,
     writer: Mutex<Option<File>>,
+    failed: Mutex<FailState>,
 }
 
 impl DiskCache {
@@ -237,7 +307,9 @@ impl DiskCache {
 
         // Only this phone's own on-device cache: a seeded/offline
         // "-aot-" bundle in the dir is deliberately never read.
-        let path = dir.join(format!("sottrjit-v{CACHE_VERSION}-{arch}-c{caps}-t{tso}-{pe_sha16}.bin"));
+        let stem = format!("sottrjit-v{CACHE_VERSION}-{arch}-c{caps}-t{tso}-{pe_sha16}");
+        let path = dir.join(format!("{stem}.bin"));
+        let failed = Mutex::new(open_fail_cache(&dir.join(format!("{stem}-fail.bin")), pe_size));
         let (header_ok, loaded, valid_len) = load_cache_file(&path, pe_size, arena, nt_table);
 
         let writer = if header_ok {
@@ -271,6 +343,7 @@ impl DiskCache {
             Some(Self {
                 path,
                 writer: Mutex::new(writer),
+                failed,
             }),
             loaded,
         )
@@ -297,6 +370,33 @@ impl DiskCache {
         buf.extend_from_slice(&unpatched.bytes);
         if f.write_all(&buf).is_err() {
             *guard = None;
+        }
+    }
+
+    pub fn is_failed(&self, va: u64) -> bool {
+        self.failed.lock().map(|g| g.set.contains(&va)).unwrap_or(false)
+    }
+
+    pub fn failed_count(&self) -> usize {
+        self.failed.lock().map(|g| g.set.len()).unwrap_or(0)
+    }
+
+    /// Append-as-you-go (a crash mid-precompile keeps what was
+    /// learned); one mutex around set-insert + one fixed-size write,
+    /// never held during compile.
+    pub fn record_failed(&self, va: u64, reason: u32) {
+        let Ok(mut g) = self.failed.lock() else { return };
+        if !g.set.insert(va) {
+            return;
+        }
+        if let Some(ref mut f) = g.writer {
+            let mut rec = [0u8; 16];
+            rec[0..4].copy_from_slice(&FAIL_RECORD_MAGIC.to_le_bytes());
+            rec[4..12].copy_from_slice(&va.to_le_bytes());
+            rec[12..16].copy_from_slice(&reason.to_le_bytes());
+            if f.write_all(&rec).is_err() {
+                g.writer = None;
+            }
         }
     }
 
@@ -339,6 +439,33 @@ mod tests {
         assert_eq!(loaded, 1);
         assert_eq!(table2.get_tagged(0x1_0000_2000).map(|(_, eh)| eh), Some(true));
         assert!(table2.get_tagged(0x1_0000_1000).is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn negative_cache_roundtrip_and_torn_tail() {
+        let dir = std::env::temp_dir().join(format!("sottr_aot_fail_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let arena = WxArena::new();
+        let table = CodeTable::new();
+        let (dc, _) = DiskCache::open_and_load(dir.to_str().unwrap(), "0123456789abcdef", 0x4000, &arena, &table);
+        let dc = dc.unwrap();
+        dc.record_failed(0x1_0000_1000, FAIL_PANIC);
+        dc.record_failed(0x1_0000_2000, FAIL_DECODE);
+        dc.record_failed(0x1_0000_1000, FAIL_PANIC); // dedup
+        assert_eq!(dc.failed_count(), 2);
+        let fail_path = dc.path().with_file_name(
+            dc.path().file_name().unwrap().to_str().unwrap().replace(".bin", "-fail.bin"));
+        drop(dc);
+        // Torn tail record must be ignored and truncated.
+        OpenOptions::new().append(true).open(&fail_path).unwrap().write_all(b"FAL").unwrap();
+        let arena2 = WxArena::new();
+        let table2 = CodeTable::new();
+        let (dc, _) = DiskCache::open_and_load(dir.to_str().unwrap(), "0123456789abcdef", 0x4000, &arena2, &table2);
+        let dc = dc.unwrap();
+        assert!(dc.is_failed(0x1_0000_1000) && dc.is_failed(0x1_0000_2000));
+        assert_eq!(dc.failed_count(), 2);
         let _ = fs::remove_dir_all(&dir);
     }
 }
