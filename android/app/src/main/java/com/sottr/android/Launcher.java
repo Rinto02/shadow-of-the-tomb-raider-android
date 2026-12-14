@@ -487,10 +487,13 @@ public class Launcher extends Activity {
 
     private void updateJitCacheButton() {
         if (clearJitBtn == null) return;
-        // AOT only. Graphics caches (DXVK / Mesa / pipeline) are NOT
-        // counted and NOT deleted here: wiping them made the next launch
-        // rebuild every shader/pipeline and textures stream in late.
-        long bytes = dirSize(aotCacheDir(this)) + dirSize(jitCacheDir(this));
+        File u = userDir(this);
+        long bytes = dirSize(aotCacheDir(this)) + dirSize(jitCacheDir(this))
+                + dirSize(new File(u, "dxvk_cache"))
+                + dirSize(new File(u, "mesa_cache"))
+                + dirSize(new File(getCacheDir(), "mesa_cache"))
+                + dirSize(new File(u, "app_process64.dxvk-cache"))
+                + dirSize(new File(u, "vk_pipeline.cache"));
         String sz = bytes <= 0L
                 ? getString(R.string.status_jit_cache_empty)
                 : String.format(Locale.ROOT, "%.1f MB", bytes / (1024.0 * 1024.0));
@@ -544,12 +547,6 @@ public class Launcher extends Activity {
         }
         sb.append("Touch: layout=").append(touchLayout(p)).append(' ')
           .append(NativePadView.touchEditorDiagnostic(p)).append('\n');
-        File u = userDir(this);
-        sb.append("GraphicsCaches: dxvk=").append(dirSize(new File(u, "dxvk_cache")))
-          .append(" mesa=").append(dirSize(new File(u, "mesa_cache")) + dirSize(new File(getCacheDir(), "mesa_cache")))
-          .append(" dxvk-state=").append(dirSize(new File(u, "app_process64.dxvk-cache")))
-          .append(" vk-pipeline=").append(dirSize(new File(u, "vk_pipeline.cache")))
-          .append(" bytes (Clear AOT preserves these)\n");
         sb.append("GameDir: ").append(gameDir(this).getAbsolutePath()).append('\n');
         sb.append("Saves: saves=private-v1 ").append(saveDir(this).getAbsolutePath()).append('\n');
         String mig = readSmallFile(new File(getFilesDir(), ".saves_private_v1_report"));
@@ -1386,11 +1383,14 @@ public class Launcher extends Activity {
         if (BuildConfig.LAZY_JIT) {
             clearJitBtn = new RowButton(RowButton.SETTING);
             clearJitBtn.setOnClickListener(v -> {
-                // AOT/JIT code cache ONLY: saves and every graphics cache
-                // (dxvk_cache, mesa_cache, app_process64.dxvk-cache,
-                // vk_pipeline.cache) are deliberately preserved.
+                File u = userDir(this);
                 deleteRecursive(aotCacheDir(this));
                 deleteRecursive(jitCacheDir(this));
+                deleteRecursive(new File(u, "dxvk_cache"));
+                deleteRecursive(new File(u, "mesa_cache"));
+                deleteRecursive(new File(getCacheDir(), "mesa_cache"));
+                new File(u, "app_process64.dxvk-cache").delete();
+                new File(u, "vk_pipeline.cache").delete();
                 updateJitCacheButton();
                 showStatus(R.string.status_jit_cache_cleared);
             });

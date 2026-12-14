@@ -22,7 +22,6 @@
 #include <time.h>
 #include <sched.h>
 #include <stdio.h>
-#include <dirent.h>
 
 void *hp_wsi_set_window(ANativeWindow *window);
 int hp_wsi_has_window(void);
@@ -663,65 +662,6 @@ static void mkdirs(const char *path)
     mkdir(buf, 0777);
 }
 
-/* sottr-pipe-cache-merge-v1: one always-on startup census of the graphics
- * caches, so an exported log proves cold vs warm without DXVK info logging.
- * Read-only and bounded; entry counts are not in these file formats' headers
- * we can read here, so bytes/files only (DXVK's own state-entry line is
- * suppressed by DXVK_LOG_LEVEL=none). */
-static void cache_dir_totals(const char *path, int depth, uint64_t *bytes, uint64_t *files)
-{
-    DIR *d = opendir(path);
-    if (!d) return;
-    struct dirent *e;
-    while ((e = readdir(d)) != NULL) {
-        if (e->d_name[0] == '.' && (e->d_name[1] == 0 || (e->d_name[1] == '.' && e->d_name[2] == 0)))
-            continue;
-        char p[1600];
-        if (snprintf(p, sizeof p, "%s/%s", path, e->d_name) >= (int)sizeof p) continue;
-        struct stat st;
-        if (stat(p, &st)) continue;
-        if (S_ISDIR(st.st_mode)) { if (depth > 0) cache_dir_totals(p, depth - 1, bytes, files); }
-        else if (S_ISREG(st.st_mode)) { *bytes += (uint64_t)st.st_size; (*files)++; }
-    }
-    closedir(d);
-}
-
-static void log_graphics_cache_census(void)
-{
-    char p[1400];
-    struct stat st;
-    snprintf(p, sizeof p, "%s/vk_pipeline.cache", w64_userdir);
-    long long pipe = stat(p, &st) ? -1 : (long long)st.st_size;
-    /* DXVK state cache: <exe name>.dxvk-cache in DXVK_STATE_CACHE_PATH
-     * (app_process64 on Android); report whatever is actually there. */
-    char state[512] = "none";
-    DIR *d = opendir(w64_userdir);
-    if (d) {
-        struct dirent *e;
-        size_t used = 0;
-        while ((e = readdir(d)) != NULL) {
-            size_t n = strlen(e->d_name);
-            if (n <= 11 || strcmp(e->d_name + n - 11, ".dxvk-cache")) continue;
-            snprintf(p, sizeof p, "%s/%s", w64_userdir, e->d_name);
-            long long sz = stat(p, &st) ? -1 : (long long)st.st_size;
-            int w = snprintf(state + used, sizeof state - used, "%s%s:%lld",
-                             used ? "," : "", e->d_name, sz);
-            if (w < 0 || (size_t)w >= sizeof state - used) break;
-            used += (size_t)w;
-        }
-        closedir(d);
-    }
-    const char *mesa = getenv("MESA_SHADER_CACHE_DIR");
-    uint64_t mb = 0, mf = 0;
-    if (mesa && *mesa) cache_dir_totals(mesa, 4, &mb, &mf);
-    w64_log_error("[cache] sottr-pipe-cache-merge-v1 startup pipe_bytes=%lld state=%s "
-                  "mesa_bytes=%llu mesa_files=%llu mesa_dir=%s cache_switch=%s async_env=%s",
-                  pipe, state, (unsigned long long)mb, (unsigned long long)mf,
-                  mesa ? mesa : "(unset)",
-                  getenv("DXVK_STATE_CACHE") ? getenv("DXVK_STATE_CACHE") : "(unset)",
-                  getenv("DXVK_ASYNC") ? getenv("DXVK_ASYNC") : "(unset)");
-}
-
 /* Seed sottr_config.ini into <userdir>/game_overlay/ on first run or whenever the user
  * switches Resolution, Graphics Preset, or FPS cap in the launcher (original PC folder stays RO).
  * Uses exact RE Engine DX11 INI keys & inverted boolean indices (0 = On, 1 = Off) verified on device. */
@@ -921,7 +861,6 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     /* Append with separator instead of unlink: keep previous launch. */
     { FILE *lf = fopen(logp, "a"); if (lf) { fputs("===== launch =====\n", lf); fclose(lf); } }
     setenv("W64_LOGFILE", logp, 0);
-    log_graphics_cache_census();
     { const char *z = getenv("SOTTR_ZEROFG");
       if (z && (z[0] == '2' || z[0] == '3' || z[0] == '4')) {
         extern void sottr_zerofg_reset(void);

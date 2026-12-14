@@ -124,7 +124,7 @@
     <string name="status_source_sdcard">SD card</string>
     <string name="status_source_hub">OBB</string>
     <string name="status_no_data">No game data yet. Import your PC copy of Shadow of the Tomb Raider or copy it via USB/SD card.</string>
-    <string name="status_jit_cache_cleared">AOT cache cleared. Next launch precompiles again (saves and graphics caches kept).</string>
+    <string name="status_jit_cache_cleared">AOT cache cleared. Next launch precompiles again (saves kept).</string>
     <string name="status_jit_cache_empty">empty</string>
     <string name="status_log_copied">Diagnostic header + runtime log copied to clipboard (%1$d KB).</string>
     <string name="status_log_empty">No runtime log found yet. Diagnostic header copied to clipboard.</string>
@@ -224,7 +224,7 @@
     <string name="label_touch_layout">Touch Layout</string>
     <string name="label_gamepad_popup">Gamepad Popup</string>
     <string name="label_clear_aot">Clear AOT Cache</string>
-    <string name="cache_kept_detail">Saves + graphics caches are kept</string>
+    <string name="cache_kept_detail">Saves are kept</string>
     <string name="sec_vulkan">Vulkan Driver</string>
     <string name="value_low">Low</string>
     <string name="value_balanced">Balanced</string>

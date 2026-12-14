@@ -422,25 +422,6 @@ for _pf, _is_c in (("src/dxvk/dxvk_graphics.cpp", "0"), ("src/dxvk/dxvk_compute.
 # ---- Persistent Vulkan pipeline cache (VkPipelineCache -> vk_pipeline.cache) --------------------
 # DXVK 1.9 creates an empty VkPipelineCache every launch and never persists Adreno's compiled
 # binary shaders to disk, so every launch recompiles all SPIR-V pipelines from scratch.
-#
-# sottr-pipe-cache-merge-v1 (2026-12-15 device log): SOTTR creates FIVE D3D11 devices per
-# launch (probes, then the presenting device, then another), each with its own
-# DxvkPipelineCache bound to the SAME vk_pipeline.cache. The old code kept one global
-# pointer (last device wins, so the 900-present/background save could target a probe),
-# let every destructor/periodic save rename its own blob over the file, and shared one
-# .tmp name with no cross-cache lock. A driver need not re-serialize unused initial-data
-# entries, so last-writer-wins provably destroyed the cache between launches in that log:
-# 26839 KB -> 5073 -> 12135 -> 58 -> 19115 -> 13205 -> 10751 KB, while the DXVK state
-# cache only grew (2836 -> 2859 -> 2898 entries). Every shrink = pipelines recompiled
-# (async: draw skipped until ready), which reads as slow-loading graphics/textures.
-# Fix: a registry of ALL live caches (periodic/background save covers each compiled one,
-# not the last created), one global save lock, and save = vkMergePipelineCaches(current
-# disk blob, this cache) so no device can drop another's or an earlier launch's entries.
-# A merged blob smaller than the disk file is never written (keep-larger), UNLESS the
-# pipelineCacheUUID in the header differs (driver/GPU switch: the disk blob is unusable,
-# so it must not pin the file forever). Unchanged caches are not rewritten. Sparse
-# always-on diagnostics go through hp_cache_diag (runtime log error channel), because
-# DXVK_LOG_LEVEL=none + HP_DXVK_LOG=error suppress every Logger::warn/info line here.
 PCH = "src/dxvk/dxvk_pipecache.h"
 PCC = "src/dxvk/dxvk_pipecache.cpp"
 replace(PCH,
@@ -455,99 +436,66 @@ replace(PCH,
         "    Rc<vk::DeviceFn>        m_vkd;\n    VkPipelineCache         m_handle;\n",
         "    Rc<vk::DeviceFn>        m_vkd;\n    VkPipelineCache         m_handle;\n"
         "    std::string             m_path;\n"
-        "    uint32_t                m_id = 0;\n"
+        "    std::mutex              m_saveMu;\n"
         "    std::atomic<uint32_t>   m_dirty{0};\n"
-        "    std::atomic<uint64_t>   m_compiled{0};\n"
-        "    std::atomic<uint64_t>   m_savedCompiled{0};\n"
+        "    std::atomic<bool>       m_anyCompiled{false};\n"
         "    std::atomic<int64_t>    m_lastSaveMs{0};\n"
         "    std::atomic<bool>       m_saving{false};\n")
 replace(PCC,
         '#include "dxvk_pipecache.h"\n\nnamespace dxvk {',
         '#include "dxvk_pipecache.h"\n'
-        '#include <cstdio>\n#include <cstring>\n#include <mutex>\n#include <thread>\n#include <unistd.h>\n#include <vector>\n\n'
-        'extern "C" __attribute__((weak)) void hp_cache_diag(const char* line);\n\n'
+        '#include <cstdio>\n#include <mutex>\n#include <thread>\n#include <vector>\n\n'
         'namespace dxvk {\n'
-        '  static std::mutex g_hpPipeCacheMu;      // registry\n'
-        '  static std::mutex g_hpPipeCacheSaveMu;  // one writer to vk_pipeline.cache\n'
-        '  static std::vector<DxvkPipelineCache*> g_hpPipeCaches;\n'
-        '  static std::atomic<uint32_t> g_hpPipeCacheNextId{0};\n\n'
-        '  static void hpPipeDiag(const std::string& s) { if (hp_cache_diag) hp_cache_diag(s.c_str()); }\n\n'
-        '  // Returns false only when the file exists but cannot be used whole.\n'
-        '  static bool hpReadPipeBlob(const std::string& path, std::vector<char>& blob, const char*& why) {\n'
-        '    blob.clear(); why = "missing";\n'
-        '    std::ifstream in(path, std::ios::binary | std::ios::ate);\n'
-        '    if (!in) return true;\n'
-        '    auto sz = in.tellg();\n'
-        '    if (sz <= 0) { why = "empty"; return true; }\n'
-        '    if (sz > (64 << 20)) { why = "oversize"; return false; }\n'
-        '    blob.resize(size_t(sz));\n'
-        '    in.seekg(0);\n'
-        '    if (!in.read(blob.data(), sz)) { blob.clear(); why = "read-fail"; return false; }\n'
-        '    why = "ok"; return true;\n'
-        '  }\n\n'
-        '  // VkPipelineCacheHeaderVersionOne: pipelineCacheUUID at offset 16.\n'
-        '  static bool hpSamePipeUuid(const std::vector<char>& a, const std::vector<char>& b) {\n'
-        '    return a.size() >= 32 && b.size() >= 32 && !std::memcmp(a.data() + 16, b.data() + 16, 16);\n'
-        '  }\n\n'
-        '  static bool hpSerializePipeCache(const Rc<vk::DeviceFn>& vkd, VkPipelineCache h,\n'
-        '                                   std::vector<char>& buf) {\n'
-        '    for (int i = 0; i < 3; i++) {  // cache may grow between the two calls\n'
-        '      size_t sz = 0;\n'
-        '      if (vkd->vkGetPipelineCacheData(vkd->device(), h, &sz, nullptr) != VK_SUCCESS || sz == 0)\n'
-        '        return false;\n'
-        '      buf.resize(sz);\n'
-        '      VkResult r = vkd->vkGetPipelineCacheData(vkd->device(), h, &sz, buf.data());\n'
-        '      if (r == VK_SUCCESS && sz) { buf.resize(sz); return true; }\n'
-        '      if (r != VK_INCOMPLETE) return false;\n'
-        '    }\n'
-        '    return false;\n'
-        '  }\n'
+        '  static std::mutex g_hpPipeCacheMu;\n'
+        '  static DxvkPipelineCache* g_hpPipeCache = nullptr;\n'
         '}\n'
         'extern "C" void hp_dxvk_save_pipeline_cache(void) {\n'
-        '  std::vector<dxvk::Rc<dxvk::DxvkPipelineCache>> live;\n'
-        '  { std::lock_guard<std::mutex> l(dxvk::g_hpPipeCacheMu);\n'
-        '    for (auto* c : dxvk::g_hpPipeCaches) live.emplace_back(c); }\n'
-        '  for (auto& c : live) c->saveToDisk();  // unchanged/uncompiled caches no-op\n'
+        '  std::lock_guard<std::mutex> l(dxvk::g_hpPipeCacheMu);\n'
+        '  if (dxvk::g_hpPipeCache) dxvk::g_hpPipeCache->saveToDisk();\n'
         '}\n\n'
         'namespace dxvk {')
 replace(PCC,
         "    info.initialDataSize  = 0;\n    info.pInitialData     = nullptr;\n    \n"
         "    if (m_vkd->vkCreatePipelineCache(m_vkd->device(),\n        &info, nullptr, &m_handle) != VK_SUCCESS)\n"
         "      throw DxvkError(\"DxvkPipelineCache: Failed to create cache\");\n  }",
-        "    m_id = g_hpPipeCacheNextId.fetch_add(1, std::memory_order_relaxed);\n"
         "    std::vector<char> blob;\n"
-        "    const char* why = \"no-path\";\n"
         "    std::string dir = env::getEnvVar(\"DXVK_STATE_CACHE_PATH\");\n"
         "    if (!dir.empty()) {\n"
         "      m_path = dir + (*dir.rbegin() == '/' ? \"\" : \"/\") + \"vk_pipeline.cache\";\n"
-        "      hpReadPipeBlob(m_path, blob, why);\n"
+        "      std::ifstream in(m_path, std::ios::binary | std::ios::ate);\n"
+        "      if (in) {\n"
+        "        auto sz = in.tellg();\n"
+        "        if (sz > 0 && sz <= (64 << 20)) {\n"
+        "          blob.resize(size_t(sz));\n"
+        "          in.seekg(0);\n"
+        "          if (!in.read(blob.data(), sz)) blob.clear();\n"
+        "        }\n"
+        "      }\n"
         "    }\n"
         "    info.initialDataSize  = blob.size();\n"
         "    info.pInitialData     = blob.empty() ? nullptr : blob.data();\n"
-        "    const char* result = blob.empty() ? why : \"loaded\";\n"
         "    if (m_vkd->vkCreatePipelineCache(m_vkd->device(),\n        &info, nullptr, &m_handle) != VK_SUCCESS) {\n"
-        "      result = \"rejected-by-driver\";\n"
         "      info.initialDataSize = 0; info.pInitialData = nullptr;\n"
         "      if (m_vkd->vkCreatePipelineCache(m_vkd->device(),\n          &info, nullptr, &m_handle) != VK_SUCCESS)\n"
         "        throw DxvkError(\"DxvkPipelineCache: Failed to create cache\");\n"
+        "    } else if (!blob.empty()) {\n"
+        "      Logger::warn(str::format(\"hp: loaded VkPipelineCache (\", blob.size() >> 10, \" KB)\"));\n"
         "    }\n"
-        "    hpPipeDiag(str::format(\"[cache] sottr-pipe-cache-merge-v1 device=\", m_id,\n"
-        "      \" load=\", result, \" bytes=\", uint64_t(blob.size()), \" path=\", m_path));\n"
         "    std::lock_guard<std::mutex> l(g_hpPipeCacheMu);\n"
-        "    g_hpPipeCaches.push_back(this);\n"
+        "    g_hpPipeCache = this;\n"
         "  }\n\n"
         "  void DxvkPipelineCache::noteCompiled() {\n"
         "    if (m_path.empty()) return;\n"
-        "    m_compiled.fetch_add(1, std::memory_order_relaxed);\n"
+        "    m_anyCompiled.store(true, std::memory_order_relaxed);\n"
         "    uint32_t d = m_dirty.fetch_add(1, std::memory_order_relaxed) + 1;\n"
         "    if (d < 32) return;\n"
         "    auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(\n"
         "      dxvk::high_resolution_clock::now().time_since_epoch()).count();\n"
         "    int64_t prev = m_lastSaveMs.load(std::memory_order_relaxed);\n"
         "    if (nowMs - prev < 15000) return;\n"
-        "    if (m_saving.exchange(true)) return;  // dirty kept: a later compile retries\n"
-        "    if (!m_lastSaveMs.compare_exchange_strong(prev, nowMs)) { m_saving.store(false); return; }\n"
+        "    if (!m_lastSaveMs.compare_exchange_strong(prev, nowMs)) return;\n"
         "    m_dirty.store(0, std::memory_order_relaxed);\n"
+        "    if (m_saving.exchange(true)) return;\n"
         "    Rc<DxvkPipelineCache> self(this);\n"
         "    std::thread([self] () {\n"
         "      self->saveToDisk();\n"
@@ -555,68 +503,29 @@ replace(PCC,
         "    }).detach();\n"
         "  }\n\n"
         "  void DxvkPipelineCache::saveToDisk() {\n"
-        "    uint64_t compiled = m_compiled.load(std::memory_order_relaxed);\n"
-        "    if (m_path.empty() || !m_handle || !compiled\n"
-        "     || compiled == m_savedCompiled.load(std::memory_order_relaxed)) return;\n"
-        "    std::lock_guard<std::mutex> sl(g_hpPipeCacheSaveMu);\n"
-        "    compiled = m_compiled.load(std::memory_order_relaxed);\n"
-        "    if (compiled == m_savedCompiled.load(std::memory_order_relaxed)) return;\n"
-        "    std::vector<char> own;\n"
-        "    if (!hpSerializePipeCache(m_vkd, m_handle, own)) {\n"
-        "      hpPipeDiag(str::format(\"[cache] device=\", m_id, \" save=serialize-fail compiled=\", compiled));\n"
+        "    if (m_path.empty() || !m_handle || !m_anyCompiled.load(std::memory_order_relaxed)) return;\n"
+        "    std::lock_guard<std::mutex> sl(m_saveMu);\n"
+        "    size_t sz = 0;\n"
+        "    if (m_vkd->vkGetPipelineCacheData(m_vkd->device(), m_handle, &sz, nullptr) != VK_SUCCESS || sz == 0)\n"
         "      return;\n"
-        "    }\n"
-        "    std::vector<char> disk; const char* why = \"missing\";\n"
-        "    bool diskUsable = hpReadPipeBlob(m_path, disk, why) && !disk.empty();\n"
-        "    bool sameUuid = diskUsable && hpSamePipeUuid(disk, own);\n"
-        "    std::vector<char> buf = own;\n"
-        "    const char* how = diskUsable ? (sameUuid ? \"own\" : \"own-uuid-mismatch\") : \"own-no-disk\";\n"
-        "    if (sameUuid) {\n"
-        "      VkPipelineCacheCreateInfo ci = { }; ci.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;\n"
-        "      ci.initialDataSize = disk.size(); ci.pInitialData = disk.data();\n"
-        "      VkPipelineCache src = VK_NULL_HANDLE, dst = VK_NULL_HANDLE;\n"
-        "      if (m_vkd->vkCreatePipelineCache(m_vkd->device(), &ci, nullptr, &src) == VK_SUCCESS) {\n"
-        "        ci.initialDataSize = 0; ci.pInitialData = nullptr;\n"
-        "        if (m_vkd->vkCreatePipelineCache(m_vkd->device(), &ci, nullptr, &dst) == VK_SUCCESS) {\n"
-        "          VkPipelineCache srcs[2] = { src, m_handle };\n"
-        "          std::vector<char> merged;\n"
-        "          if (m_vkd->vkMergePipelineCaches(m_vkd->device(), dst, 2, srcs) == VK_SUCCESS\n"
-        "           && hpSerializePipeCache(m_vkd, dst, merged)) { buf = std::move(merged); how = \"merged\"; }\n"
-        "          m_vkd->vkDestroyPipelineCache(m_vkd->device(), dst, nullptr);\n"
-        "        }\n"
-        "        m_vkd->vkDestroyPipelineCache(m_vkd->device(), src, nullptr);\n"
-        "      }\n"
-        "      if (buf.size() < disk.size()) {  // never destroy entries we cannot reproduce\n"
-        "        m_savedCompiled.store(compiled, std::memory_order_relaxed);\n"
-        "        hpPipeDiag(str::format(\"[cache] device=\", m_id, \" save=kept-larger how=\", how,\n"
-        "          \" disk_bytes=\", uint64_t(disk.size()), \" blob_bytes=\", uint64_t(buf.size()),\n"
-        "          \" compiled=\", compiled));\n"
-        "        return;\n"
-        "      }\n"
-        "    }\n"
+        "    std::vector<char> buf(sz);\n"
+        "    if (m_vkd->vkGetPipelineCacheData(m_vkd->device(), m_handle, &sz, buf.data()) != VK_SUCCESS || sz == 0)\n"
+        "      return;\n"
         "    std::string tmp = m_path + \".tmp\";\n"
-        "    bool ok = false;\n"
-        "    if (std::FILE* f = std::fopen(tmp.c_str(), \"wb\")) {\n"
-        "      ok = std::fwrite(buf.data(), 1, buf.size(), f) == buf.size() && !std::fflush(f);\n"
-        "      if (ok) ok = !fsync(fileno(f));\n"
-        "      ok = !std::fclose(f) && ok;\n"
+        "    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);\n"
+        "    if (out && out.write(buf.data(), std::streamsize(sz))) {\n"
+        "      out.close();\n"
+        "      std::rename(tmp.c_str(), m_path.c_str());\n"
         "    }\n"
-        "    if (ok) ok = !std::rename(tmp.c_str(), m_path.c_str());\n"
-        "    if (ok) m_savedCompiled.store(compiled, std::memory_order_relaxed);\n"
-        "    hpPipeDiag(str::format(\"[cache] device=\", m_id, \" save=\", ok ? \"ok\" : \"write-fail\",\n"
-        "      \" how=\", how, \" bytes=\", uint64_t(buf.size()), \" disk_bytes=\", uint64_t(disk.size()),\n"
-        "      \" compiled=\", compiled, \" path=\", m_path));\n"
         "  }")
 replace(PCC,
         "  DxvkPipelineCache::~DxvkPipelineCache() {\n"
         "    m_vkd->vkDestroyPipelineCache(\n      m_vkd->device(), m_handle, nullptr);\n  }",
         "  DxvkPipelineCache::~DxvkPipelineCache() {\n"
         "    { std::lock_guard<std::mutex> l(g_hpPipeCacheMu);\n"
-        "      for (size_t i = 0; i < g_hpPipeCaches.size(); i++)\n"
-        "        if (g_hpPipeCaches[i] == this) { g_hpPipeCaches.erase(g_hpPipeCaches.begin() + i); break; } }\n"
+        "      if (g_hpPipeCache == this) g_hpPipeCache = nullptr; }\n"
         "    saveToDisk();\n"
         "    m_vkd->vkDestroyPipelineCache(\n      m_vkd->device(), m_handle, nullptr);\n  }")
-
 
 # ---- Lock-free pipeline compile + Async graphics pipeline compilation (dxvk-async) --------------
 # 1) Never hold sync::Spinlock m_mutex across vkCreateGraphicsPipelines / vkCreateComputePipelines
@@ -674,8 +583,7 @@ replace(PMH,
 
 replace(PMC,
         '#include "dxvk_state_cache.h"\n',
-        '#include "dxvk_state_cache.h"\n#include <sys/resource.h>\n'
-        'extern "C" __attribute__((weak)) void hp_cache_diag(const char* line);\n')
+        '#include "dxvk_state_cache.h"\n#include <sys/resource.h>\n')
 replace(PMC,
         "    if (useStateCache != \"0\" && device->config().enableStateCache)\n      m_stateCache = new DxvkStateCache(device, this, passManager);\n  }",
         "    if (useStateCache != \"0\" && device->config().enableStateCache)\n      m_stateCache = new DxvkStateCache(device, this, passManager);\n\n"
@@ -690,14 +598,7 @@ replace(PMC,
         "      Logger::warn(str::format(\"hp: DXVK async pipeline compiler enabled (\", n, \" threads)\"));\n"
         "      for (uint32_t i = 0; i < n; i++)\n"
         "        m_asyncThreads.emplace_back([this] () { asyncWorkerFunc(); });\n"
-        "    }\n"
-        "    { static std::atomic<bool> hpCacheLogged{false};  // once, not per probe device\n"
-        "      if (hp_cache_diag && !hpCacheLogged.exchange(true))\n"
-        "        hp_cache_diag(str::format(\"[cache] async=\", m_asyncEnabled ? \"on\" : \"off\",\n"
-        "          \" async_threads=\", uint64_t(m_asyncThreads.size()),\n"
-        "          \" state_cache=\", m_stateCache != nullptr ? \"on\" : \"off\",\n"
-        "          \" state_compiler_threads<=2 nice=+10\").c_str()); }\n"
-        "  }")
+        "    }\n  }")
 replace(PMC,
         "  DxvkPipelineManager::~DxvkPipelineManager() {\n    \n  }",
         "  DxvkPipelineManager::~DxvkPipelineManager() {\n    stopWorkerThreads();\n  }\n\n"
