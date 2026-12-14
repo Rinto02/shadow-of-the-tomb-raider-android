@@ -3,9 +3,11 @@
 //! Maps the user's legally owned Win64 PE32+ `SOTTR.exe` (Steam DX11 non-RT branch) at its exact
 //! runtime base (`0x140000000`), harvests all `.pdata` functions (+ SteamStub 3.1 OEP), compiles
 //! them in parallel across host CPU cores into an ASLR-safe relocatable `aarch64-linux-android`
-//! code bundle (`sottrjit-v4-aarch64-aot-c<caps>-t<tso>-<sha16>.bin`) streamed directly to disk
-//! (< 2 GB RAM), and pairs seamlessly with the embedded `sottrjit-v4` Cranelift Lazy-JIT fallback
-//! for any unharvested functions or older-CPU fallback.
+//! code bundle streamed directly to disk (< 2 GB RAM). Legacy offline
+//! tool only: it is not built into the shipped APK (`cargo build --lib`),
+//! the runtime deliberately never loads a bundled/offline bundle
+//! (`jit/src/cache.rs`), and there is no JIT fallback for skipped or
+//! unharvested functions -- the phone precompiles on-device and locks.
 
 use sottrjit::cache::{AotBundleWriter, CACHE_VERSION, FLAG_EH};
 use sottrjit::decoder::{decode_function, MappedPe};
@@ -343,7 +345,7 @@ fn main() {
         });
 
     eprintln!(
-        "[sottr-aot] DONE: compiled={} skipped={} (Lazy-JIT fallback) size={:.2} MiB time={:.1}s -> {}",
+        "[sottr-aot] DONE: compiled={} skipped={} (no JIT fallback; legacy offline bundle, runtime ignores it) size={:.2} MiB time={:.1}s -> {}",
         written_recs,
         skip_count.load(Ordering::Relaxed),
         (bytes as f64) / (1024.0 * 1024.0),

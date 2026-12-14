@@ -1,5 +1,9 @@
-# Clean-room Lazy JIT ARM64 Android APK builder (ZERO copyrighted game files;
-# signing keystore comes from repo secrets for stable in-place updates).
+# Clean on-device AOT ARM64 Android APK builder (ZERO copyrighted game files;
+# the phone precompiles the user's own copy on first launch, AOT only, no JIT
+# during gameplay). The workflow FILENAME stays build-lazy-apk.yml on purpose:
+# github.run_number is per workflow file, and versionCode=1000+run_number must
+# keep increasing for in-place updates.
+# Signing keystore comes from repo secrets for stable in-place updates.
 #
 # Caching (save-on-fail): Docker layers via buildx type=gha, plus separate
 # actions/cache restore/save pairs for third-party deps, Cargo, native
@@ -7,28 +11,28 @@
 # under a per-run unique key, so even a FAILED build saves its partial
 # progress and the next run resumes incrementally (only changed files
 # recompile) instead of starting from zero.
-name: Build Lazy JIT APK (Clean-Room)
+name: Build AOT APK (Clean, on-device precompile)
 
 on:
   workflow_dispatch:
     inputs:
       publish_release:
-        description: 'Also publish/update a GitHub Release tag with the clean-room Lazy APK'
+        description: 'Also publish/update a GitHub Release tag with the clean AOT APK'
         type: boolean
         required: false
         default: false
       release_tag:
-        description: 'Release tag name when publish_release=true (e.g. v0.1.0-lazy)'
+        description: 'Release tag name when publish_release=true (e.g. v1.1.0)'
         type: string
         required: false
-        default: 'v0.1.0-lazy'
+        default: 'v1.1.0'
 
 permissions:
   contents: write
   packages: write
 
 jobs:
-  build-lazy-apk:
+  build-aot-apk:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -114,7 +118,7 @@ jobs:
           restore-keys: |
             deps-
 
-      - name: Restore Cargo cache (registry + jit/target)
+      - name: Restore Cargo cache (registry + jit/target, legacy internal dir name)
         uses: actions/cache/restore@v4
         with:
           path: |
@@ -203,7 +207,7 @@ jobs:
           # Strictly increasing versionCode per CI run -> always an update.
           echo "SOTTR_VERSION_CODE=$((1000 + ${{ github.run_number }}))" >> "$GITHUB_ENV"
 
-      - name: Build clean-room Lazy JIT APK
+      - name: Build clean-room AOT APK
         env:
           # Path inside the build container (repo is mounted at /w).
           SOTTR_KEYSTORE: /w/work/release.keystore
@@ -213,7 +217,7 @@ jobs:
           SOTTR_KEY_PASSWORD: ${{ secrets.SOTTR_KEY_PASSWORD }}
         run: |
           chmod +x build.sh tools/build.sh tools/build_android_so.sh tools/fetch_deps.sh
-          ./build.sh --lazy
+          ./build.sh --clean
           ls -lh out/*.apk out/SHA256SUMS.txt
           cat out/SHA256SUMS.txt
 
@@ -276,28 +280,28 @@ jobs:
             android/.gradle
           key: gradle-${{ hashFiles('android/**/*.gradle.kts', 'android/gradle/wrapper/gradle-wrapper.properties', 'android/gradle.properties') }}-${{ github.run_id }}-${{ github.run_attempt }}
 
-      - name: Upload Lazy JIT APK artifact
+      - name: Upload AOT APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: shadow-of-the-tomb-raider-android-lazy-apk
+          name: shadow-of-the-tomb-raider-android-aot-apk
           path: |
-            out/ShadowOfTheTombRaider-Android-Lazy-*.apk
+            out/ShadowOfTheTombRaider-Android-AOT-*.apk
             out/SHA256SUMS.txt
           retention-days: 30
 
-      - name: Publish Clean-Room Lazy JIT Release
+      - name: Publish Clean AOT Release
         if: github.event.inputs.publish_release == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="${{ github.event.inputs.release_tag || 'v0.1.0-lazy' }}"
-          APK=$(ls out/ShadowOfTheTombRaider-Android-Lazy-*.apk | head -n 1)
-          NOTES="Clean-room **Lazy JIT Edition** (zero copyrighted game files, no PC build required). Install on ARM64 Android, import your legally owned **PC Shadow of the Tomb Raider (DirectX 11)** folder or ZIP/ZIP64 pack (internal storage or removable SD card), and play — x86-64 code from \`SOTTR.exe\` compiles on-device via Cranelift ARM64 JIT into a persistent cache."
+          TAG="${{ github.event.inputs.release_tag || 'v1.1.0' }}"
+          APK=$(ls out/ShadowOfTheTombRaider-Android-AOT-*.apk | head -n 1)
+          NOTES="**On-device precompiled AOT only** (no Lazy JIT, no JIT during gameplay; zero copyrighted game files). Bring your own legal PC copy: import your **PC Shadow of the Tomb Raider (DirectX 11)** folder or ZIP/ZIP64 pack, and on first launch your phone precompiles your own \`SOTTR.exe\` to ARM64 (Cranelift) and locks the local cache before the game starts. Graphics via DXVK-Native. No game files, AOT cache, or saves are included or shared. See CHANGELOG.md for what changed and what is not yet device-proven. https://github.com/Rinto02/shadow-of-the-tomb-raider-android"
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG already exists — refusing to clobber canonically signed release APK with ephemeral CI key."
             exit 0
           else
             gh release create "$TAG" "$APK" out/SHA256SUMS.txt \
-              --title "Shadow of the Tomb Raider Android — Lazy JIT ($TAG)" \
+              --title "Shadow of the Tomb Raider Android — AOT ($TAG)" \
               --notes "$NOTES"
           fi

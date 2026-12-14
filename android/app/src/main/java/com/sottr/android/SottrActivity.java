@@ -33,9 +33,9 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 
 /**
- * Runs Shadow of the Tomb Raider via Clean-Room Cranelift Lazy JIT:
+ * Runs Shadow of the Tomb Raider via clean-room on-device precompiled AOT only (no JIT during gameplay):
  * SDL3 hosts the Vulkan surface, input and audio; libmain.so hosts the Win64 runtime,
- * Cranelift ARM64 JIT, WASAPI audio sink, libadrenotools Vulkan loader, and Direct3D 11 via DXVK Native.
+ * Cranelift ARM64 AOT compiler, WASAPI audio sink, libadrenotools Vulkan loader, and Direct3D 11 via DXVK Native.
  */
 public class SottrActivity extends SDLActivity {
     /** Split perf switch: intent extra wins, else saved pref (inheriting legacy master). */

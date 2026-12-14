@@ -2,34 +2,41 @@
   <img src="docs/icon_512.png" width="128" alt="Shadow of the Tomb Raider Android Icon" />
 </p>
 
-# Shadow of the Tomb Raider — Android ARM64 (Lazy JIT)
+# Shadow of the Tomb Raider — Android ARM64 (AOT)
 
 **[English (README.md)](README.md)**
 
-Eine native Android-ARM64-Portierung von **Shadow of the Tomb Raider** (PC-Steam, AppID `750920`, DirectX 11) im Aufbau — basierend auf einem On-Device-x86-64→ARM64-Cranelift-Lazy-JIT plus Clean-Room-Win64-Runtime. Ohne Wine, ohne Box64, ohne x86-Emulator und mit **null urheberrechtlich geschützten Spieldateien** im Repository oder in der APK — du stellst deine eigene, legal erworbene PC-Version bereit.
+Eine native Android-ARM64-Portierung von **Shadow of the Tomb Raider** (PC-Steam, AppID `750920`, DirectX 11) im Aufbau — basierend auf **ausschließlich auf dem Gerät vorkompiliertem AOT** (x86-64 → ARM64 Cranelift, auf deinem Handy aus deiner eigenen Version kompiliert, bevor das Spiel startet — **kein Lazy JIT, kein JIT im Gameplay**) plus Clean-Room-Win64-Runtime und DXVK-Native. Ohne Wine, ohne Box64, ohne x86-Emulator und mit **null urheberrechtlich geschützten Spieldateien** im Repository oder in der APK — du stellst deine eigene, legal erworbene PC-Version bereit.
 
-> **Rechtlicher Hinweis:** Es wird deine eigene, legal erworbene PC-Version von *Shadow of the Tomb Raider* benötigt. Die APK enthält ausschließlich Open-Source-Runtime-/JIT-Code und kompiliert Funktionen direkt auf dem Gerät aus deiner eigenen `SOTTR.exe` in einen persistenten lokalen Cache. Gestartet wird mit `-nolauncher`, DX11 ist per Config erzwungen.
+> **Rechtlicher Hinweis:** Bringe deine eigene, legal erworbene PC-Version von *Shadow of the Tomb Raider* mit. Die saubere APK enthält ausschließlich Open-Source-Runtime-/AOT-Compiler-Code: Beim ersten Start kompiliert dein Handy deine eigene `SOTTR.exe` vor, sperrt den lokalen AOT-Cache und startet erst dann das Spiel. Es werden keine Spieldateien, kein AOT-Cache und keine Spielstände mitgeliefert oder geteilt. Gestartet wird mit `-nolauncher`, DX11 ist per Config erzwungen.
 
-## Aktueller Status (13.12.2026) — v1.0.3, GAMEPLAY + ZeroFG + LAYOUT A RECHTER JOYSTICK VERIFIZIERT
+## Aktueller Status (15.12.2026) — v1.1.0, NUR AUF DEM GERÄT VORKOMPILIERTES AOT
 
-**Das Spiel ist auf echter Hardware spielbar (v1.0.3, `com.sottr.android`, Gameplay verifiziert am 12.12.2026, ZeroFG und Layout A am 13.12.2026):** Logos, Profil-/Privacy-Dialoge, Hauptmenü und Gameplay laufen. Siehe Screenshots unten als Beleg.
+**v1.1.0 ist eine große Änderung: Lazy JIT ist weg.** Beim ersten Start sammelt und kompiliert das Handy deine eigene importierte `SOTTR.exe` nach ARM64 vor, sperrt den Cache und betritt erst dann das Spiel. Die Suche zur Laufzeit geht nur in den Cache — kein Compile-on-Miss, kein JIT-Fallback und keine Env-Variable/Einstellung, die einen wieder einschalten könnte; ein nicht gesammeltes Ziel scheitert laut mit Namen (`AOT miss: unharvested guest target …`). Die erste Vorkompilierung dauert eine Weile und das Handy wird warm: am Ladegerät lassen, mit freiem Speicher und RAM. Spätere Starts laden aus dem Cache. Kalte Shader-/Pipeline-Caches können Texturen in der allerersten Gameplay-Sitzung noch langsam laden lassen; das ist nur beim ersten Mal, und v1.1.0 behauptet keinen Textur-/Cache-Fix.
 
-### Auf dem Gerät verifiziert (12.12.2026)
+### Auf dem Gerät verifiziert
 
 - **Gerät:** Redmi Turbo 4 Pro (Xiaomi 25053RT47C) · Snapdragon 8s Gen 4 (SM8735) · Adreno 825 · 12 GB RAM / 256 GB Speicher · Android 17 (API 37)
-- **Build:** v1.0.3 (`com.sottr.android`), Lazy JIT, 540p/720p, Custom-Turnip-v27-A8xx-Vulkan-Treiber (bekannte gute Auswahl auf der Adreno 825; gebündeltes Turnip fällt auf den System-Treiber zurück)
-- **Beleg:** 11 Geräte-Screenshots unten (`docs/screenshots/`) mit Live-HUD (FPS/CPU/GPU/Akkutemperatur)
-- **Erreicht:** Logos, Profil-/Privacy-Dialoge, Hauptmenü (22 FPS), Cutscenes (24–26 FPS), Gameplay/Klettern (18–26 FPS, GPU 84–100 %, Akku 34–42 °C), Stadt (16–26 FPS)
-- **ZeroFG Frame Generation (13.12.2026):** Schalter Aus / x2 / x3 / x4 (standardmäßig aus), auf dem Gerät verifiziert — Log `sottr-log-20261213-153015`: `ZeroFG ready 960x448 format 37 x2`, 1201 generierte Frames bei 3694 Presents, keine Present-Gate-Fehler. 30-FPS-Cap für gleichmäßige Generierung empfohlen; HUD-FPS zählt nur echte Frames. ZeroFG von hy300leosquizz-ctrl (Apache-2.0)
-- **Layout A On-Screen-Controller (13.12.2026 verifiziert):** beide Joysticks — links Bewegung, **rechts Kamerarotation** (XInput RX/RY, vom Nutzer auf dem Gerät bestätigt), ABXY über dem rechten Stick, D-Pad über dem linken Stick, LB/LT + RB/RT Rechteck-Schultern; jeder Regler einzeln verschieb-/skalierbar
-- **Performance-/Grafik-Schalter:** 5 Performance-Schalter + 12 Grafik-Kompressions-Schalter, einzeln an/aus in Graphics & Controls; Logger aus (nur Fehler)
-- **Offen:** FPS-/Hitze-Optimierung (GPU-gebunden, Ruckler/Hitze bei 720p bekannt; 540p/Niedrig empfohlen), restliche Grafik-Glitches, Audioqualität, Langzeit-Stabilität
+- **AOT (CI #112, 15.12.2026):** 151.829 / 151.836 Ziele kompiliert und gesperrt (`locked=1`), 7 schlechte/falsche Ziele einzeln isoliert statt die Vorkompilierung abzustürzen, kein AOT-Miss im Gameplay; Start mit leerem Cache ebenfalls getestet (Cache in den Optionen geleert, neu aufgebaut, Spiel gestartet). Beispiel, keine Garantie für andere Handys: 540p/Niedrig/60, System-Vulkan, ZeroFG aus — 28-FPS-Gameplay-Screenshot, CPU 43 %, GPU 97 %, Akku 39 °C. Die GPU ist jetzt der Hauptbegrenzer; Hitze ist noch ungelöst
+- **Spielstände/Profil:** privater App-Speicher (`data/data`), automatisch vom alten Ort migriert. Achtung: Deinstallation löscht diese privaten Spielstände; In-Place-Updates behalten sie
+- **Physisches Y behoben:** Y ist nur Gamepad, kein doppeltes Tab/Karte
+- **Frame Generation:** ZeroFG (Aus / x2 / x3 / x4, standardmäßig aus, hy300leosquizz-ctrl, Apache-2.0) in v1.0.2 auf dem Gerät verifiziert (Log `sottr-log-20261213-153015`: `ZeroFG ready 960x448 format 37 x2`, 1201 generiert bei 3694 Presents, 0 übersprungen; 30-FPS-Cap empfohlen, HUD-FPS zählt nur echte Frames). Im AOT-Build noch nicht erneut verifiziert
+- **Performance-/Grafik-Schalter:** 5 Performance- + 12 Grafik-Kompressions-Schalter einzeln; Standard 540p + 30-FPS-Cap. Logger aus (nur Fehler)
+
+### Neu in v1.1.0, Gerätetest der finalen APK noch ausstehend
+
+- **Eclipse-Launcher:** Dschungel-/Gold-Eclipse-Design mit dem freigegebenen Titelbild (nie neu gesetzt), eine gebündelte Schrift überall, Start / Grafik / Steuerung / Optionen / Beenden und **Gamepad-Navigation im Launcher** (D-Pad/Stick, A bestätigen, B zurück, links/rechts Werte ändern, LB/RB Bildschirme wechseln)
+- **Native dynamische Touch-Steuerung** (Standard, für Spieler ohne Gamepad): Zustände NAV / GAME / AIM / WEAPON, die nur zeigen, was zum Moment passt — Bogen-Cluster um den Kamera-Stick, Waffen-Chip/-Leiste, echt gehaltenes HERBS-Rad (HEAL/ENDURANCE/FOCUS/PERCEPTION), voller Editor mit Tabs. **Classic Layout A bleibt erhalten.** Touch bleibt an und versteckt sich nur bei einem echten externen Gamepad
+- **Rumble nur für schwere Aktionen** (`sottr-rumble-v1`): XInput- + Windows.Gaming.Input-Motoren auf den Handy-Vibrator, schwache Effekte unter Schwelle 128 werden komplett ignoriert. Welche Werte das Spiel selbst sendet, ist unbewiesen, bis ein Geräte-Log sie zeigt
+- **Noch nicht bewiesen:** Gefühl von Launcher/Native-Touch/Gamepad-Nav und Rumble in der finalen v1.1.0-APK, Touch-Verstecken bei echtem Gamepad, ZeroFG-Generierung im AOT-Build, andere Handys und andere Spielversionen/Store-Builds (derselbe Steam-Build ist am sichersten). Ein späterer AOT-Miss ist noch möglich; falls er passiert, Log aus Download exportieren und melden. v1.1.0 wird erst als Release veröffentlicht, wenn der Gerätetest besteht
+
+Historischer Hinweis: v1.0.3 und früher waren wirklich Lazy-JIT-Builds; alte Changelog-/Status-Einträge, die das sagen, sind historisch, nicht aktuell.
 
 ## Screenshots — Beleg auf dem Gerät (2026-12-12)
 
 **Test device: Redmi Turbo 4 Pro (Xiaomi 25053RT47C) · Snapdragon 8s Gen 4 (SM8735) · Adreno 825 · 12 GB RAM / 256 GB storage · Android 17 (API 37).**
 
-Echte Aufnahmen von diesem Gerät (v1.0, `com.sottr.android`). Das HUD zeigt in jedem Bild live FPS / CPU / GPU / Akkutemperatur: Hauptmenü 22 FPS, Cutscenes 24–26 FPS, Gameplay/Klettern 18–26 FPS (GPU 84–100 %, GPU-gebunden, Akku 34–42 °C), Stadt-Panorama 16 FPS.
+Echte Aufnahmen von diesem Gerät (historischer v1.0-Lazy-JIT-Build, `com.sottr.android`). Das HUD zeigt in jedem Bild live FPS / CPU / GPU / Akkutemperatur: Hauptmenü 22 FPS, Cutscenes 24–26 FPS, Gameplay/Klettern 18–26 FPS (GPU 84–100 %, GPU-gebunden, Akku 34–42 °C), Stadt-Panorama 16 FPS.
 
 | Launcher | Main menu (22 FPS) |
 |---|---|
@@ -47,12 +54,12 @@ Echte Aufnahmen von diesem Gerät (v1.0, `com.sottr.android`). Das HUD zeigt in 
 
 ## Architektur
 
-- **CPU:** On-Device-x86-64→ARM64-Cranelift-Lazy-JIT (`jit/`, `libsottrjit.a`, `sottrjit-v4`) mit persistentem Disk-Code-Cache. Die `SOTTR.exe` ist ~38 MB groß mit ~88.490 Funktionen, nur SSE2/XMM (kein AVX), was der JIT abdeckt.
+- **CPU:** Nur auf dem Gerät vorkompiliertes AOT (`jit/` und `libsottrjit.a` sind alte interne Namen; Cache `sottrjit-v7` in `aot_cache`). Rust `iced-x86` + Cranelift: vollständiges Sammeln der Ziele (logische Funktionen, Entry/Exports/TLS, direkte Closure, Sprungtabellen, blinde RVA-Dispatch-Läufe, EH/SEH, Vtable-/RTTI-/Datenzeiger, Ziele mitten in Funktionen), Fehler-/Panic-Isolation pro Ziel mit Negativ-Cache, dann sperrt der Cache vor dem Spieleintritt. Kein Lazy JIT, kein Compile-on-Miss, kein JIT-Fallback im Gameplay; ein gesperrter Miss ist ein lauter Fehler mit Namen. Die `SOTTR.exe` ist ~38 MB groß, nur SSE2/XMM (kein AVX)
 - **Grafik:** Direct3D 11 + DXGI → DXVK-Native 1.9.2b (`gfx/dxvk/`, `gfx/hp_d3d11.cpp`) → Vulkan. DXVK ist nur die D3D11→Vulkan-Übersetzungsschicht; Spiel-CPU-Code läuft als natives ARM64. Optionale ZeroFG Frame Generation (Aus / x2 / x3 / x4, standardmäßig aus) im DXVK-Vulkan-Presenter (`gfx/dxvk/zerofg_presenter.cpp`); x2 am 13.12.2026 auf dem Gerät verifiziert.
-- **Audio:** WASAPI → SDL3 AAudio (Init erreicht; Qualität unverifiziert).
-- **Eingabe:** XInput + Win32 Raw Input, Touch-Overlay (`PadView.java`) — im Gameplay unverifiziert.
+- **Audio:** WASAPI → SDL3 AAudio (läuft im Gameplay; Qualität wird noch abgestimmt).
+- **Eingabe:** XInput + Windows.Gaming.Input + Win32 Raw Input; native dynamische Touch-Steuerung (`NativePadView.java`, Standard) + Classic Layout A (`PadView.java`); Gamepad-Navigation im Launcher; Rumble nur für schwere Aktionen (`sottr-rumble-v1`, Schwelle 128, auf dem Gerät unbewiesen). Touch versteckt sich nur bei einem echten externen Gamepad
 - **Win64-Runtime:** Clean-Room-Implementierungen in `runtime/src/` (kernel32/user32/MSVCP/UCRT/Steam/EOS-offline/Bink nach Bedarf dieses Spiels). Steam wird offline gefakt (AppID `750920`); EOS läuft offline/ohne Plattform.
-- **Launcher:** Spielordner-/ZIP-Import, Auflösungs-/Preset-/FPS-/Treiber-Auswahl, Custom-Vulkan-Treiber-Import, Log-Export. APKs sind stabil signiert, Updates installieren sich ohne erneutes Kopieren der Spieldaten.
+- **Launcher:** Eclipse-Dschungel-/Gold-Design, freigegebenes Titelbild, Start / Grafik / Steuerung / Optionen / Beenden; Spielordner-/ZIP-Import, Auflösungs-/Preset-/FPS-/HUD-/Treiber-Auswahl, Custom-Vulkan-Treiber-Import, Touch-Editor, Log-Export, Gamepad-Navigation. APKs sind stabil signiert, Updates installieren sich ohne erneutes Kopieren der Spieldaten
 
 ## Benötigte PC-Dateien
 
@@ -62,10 +69,10 @@ Dein eigener PC-Installationsordner mit mindestens:
 
 ## Selbst bauen
 
-CI baut die Lazy-JIT-APK über GitHub Actions (`.github/workflows/build-lazy-apk.yml`) und lädt sie als Artefakt `shadow-of-the-tomb-raider-android-lazy-apk` hoch. Lokaler Docker-Build:
+CI baut die saubere AOT-APK über GitHub Actions (`.github/workflows/build-lazy-apk.yml` — der Dateiname ist absichtlich alt, weil `versionCode = 1000 + run_number` weiter steigen muss) und lädt sie als Artefakt `shadow-of-the-tomb-raider-android-aot-apk` hoch (`ShadowOfTheTombRaider-Android-AOT-1.1.0.apk`). Lokaler Docker-Build:
 
 ```sh
-./build.sh --lazy
+./build.sh --clean
 ```
 
 Vor dem Commit den Clean-Tree-Check ausführen:
@@ -76,4 +83,6 @@ python3 tools/audit_clean_tree.py
 
 ## Lizenz
 
-Originale Runtime, JIT-Glue, Android-Launcher und Tools stehen unter der [MIT-Lizenz](LICENSE). Dieses Projekt wurde von einer früheren MIT-lizenzierten Android-Rekompilierungs-Runtime geforkt und für dieses Spiel angepasst. Drittanbieter-Abhängigkeiten (`dxvk-native`, `SDL3`, `libadrenotools`, `Mesa Turnip`, `Cranelift`, `iced-x86`) behalten ihre jeweiligen Open-Source-Lizenzen. Siehe [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) und [port/RECOMP_STATUS.md](port/RECOMP_STATUS.md).
+Originale Runtime, AOT-Compiler-Glue, Android-Launcher und Tools stehen unter der [MIT-Lizenz](LICENSE). Geforkt/angepasst von **zwaetschges** `resident-evil-2-android`-Runtime; ZeroFG Frame Generation von **hy300leosquizz-ctrl**; Grafik über DXVK-Native. Drittanbieter-Abhängigkeiten (`dxvk-native`, `SDL3`, `libadrenotools`, `Mesa Turnip`, `Cranelift`, `iced-x86`) behalten ihre jeweiligen Open-Source-Lizenzen. Siehe [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) und [port/RECOMP_STATUS.md](port/RECOMP_STATUS.md).
+
+https://github.com/Rinto02/shadow-of-the-tomb-raider-android

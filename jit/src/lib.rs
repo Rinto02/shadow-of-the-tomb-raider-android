@@ -74,27 +74,28 @@ impl JitEngine {
         if let Some(hit) = self.nt_table.get_tagged(target) {
             return Some(hit);
         }
-        self.find_or_compile(target)
+        self.lookup_aot(target)
     }
 
-    fn find_or_compile(&self, target: u64) -> Option<(SeNtFn64, bool)> {
+    /// Execution-time lookup is cache-only, locked or not: there is no
+    /// compile-on-miss path in this build at all. Compilation happens
+    /// only in the precompile batches (w64_jit_init before guest entry,
+    /// w64_jit_add_image at load time), never while guest code runs.
+    fn lookup_aot(&self, target: u64) -> Option<(SeNtFn64, bool)> {
         if let Some(hit) = self.nt_table.get_tagged(target) {
             return Some(hit);
         }
-        if self.aot_locked.load(Ordering::Acquire) {
-            // HLE sentinel slots (runtime HLE_BASE 0xE5E30000, 0x10000
-            // slots x 8 bytes, w64.h/w64_gen.h) are import calls the C
-            // dispatch() handles; logging them as AOT misses is noise.
-            if (0xE5E3_0000..0xE5E3_0000 + 0x8_0000).contains(&target) {
-                return None;
-            }
-            let n = self.aot_miss_count.fetch_add(1, Ordering::Relaxed) + 1;
-            if n <= 50 {
-                eprintln!("[aot] MISS unharvested target=0x{target:x} miss#{n} (AOT-only, no JIT fallback)");
-            }
+        // HLE sentinel slots (runtime HLE_BASE 0xE5E30000, 0x10000
+        // slots x 8 bytes, w64.h/w64_gen.h) are import calls the C
+        // dispatch() handles; logging them as AOT misses is noise.
+        if (0xE5E3_0000..0xE5E3_0000 + 0x8_0000).contains(&target) {
             return None;
         }
-        self.compile_target(target)
+        let n = self.aot_miss_count.fetch_add(1, Ordering::Relaxed) + 1;
+        if n <= 50 {
+            eprintln!("[aot] MISS unharvested target=0x{target:x} miss#{n} (AOT-only, no JIT fallback)");
+        }
+        None
     }
 
     /// Compile/cache-hit every target in parallel; a bad speculative
@@ -168,19 +169,12 @@ impl JitEngine {
         targets.dedup();
         let total = targets.len();
         let cached = self.cache_loaded_count.load(Ordering::Relaxed);
-        eprintln!("[aot] aot=on-device-v3 aot-harvest-v2 aot-compile-v3 precompile start targets={total} cache_loaded={cached} cache=v{} (logical+CHAININFO+entry/runtime-entry+exports/TLS+direct-closure+jump-tables+blind-RVA-runs+EH/FH3/FH4/SEH+setjmp-resume+leaves/padding+vtable/RTTI/data/TLS-ptrs+reloc+loadcfg/CFG/longjmp+CRT-arrays-via-ptrs+exec-sections+mid-function; AOT-only, no JIT during gameplay)", cache::CACHE_VERSION);
+        eprintln!("[aot] aot=on-device-v3 aot-harvest-v2 aot-compile-v3 precompile start targets={total} cache_loaded={cached} cache=v{} (logical+CHAININFO+entry/runtime-entry+exports/TLS+direct-closure+jump-tables+blind-RVA-runs+EH/FH3/FH4/SEH+setjmp-resume+leaves/padding+vtable/RTTI/data/TLS-ptrs+reloc+loadcfg/CFG/longjmp+CRT-arrays-via-ptrs+exec-sections+mid-function; AOT-only aot-only=1, no env toggle, no compile-on-miss, no JIT during gameplay)", cache::CACHE_VERSION);
         let st = self.compile_targets(&targets);
         self.aot_locked.store(true, Ordering::Release);
         eprintln!("[aot] precompile done ok={} fail={} panics={} neg_skipped={} total={total} locked=1 (aot-compile-v3 per-target isolation)", st.ok, st.fail, st.panics, st.neg_skipped);
         let (caps, tso, lrcpc, ldapr) = lower::cpu_perf_v2_stats();
         eprintln!("[cpu] cpu-perf-v2 caps=c{caps} tso=t{tso} lrcpc={} ldar->ldapr={ldapr} (in-memory rewrite; 0 with lrcpc=1 means it did not match Cranelift output)", lrcpc as u32);
-    }
-
-    fn compile_target(&self, target: u64) -> Option<(SeNtFn64, bool)> {
-        match self.compile_target_outcome(target) {
-            CompileOutcome::Ok(v) => Some(v),
-            _ => None,
-        }
     }
 
     fn log_fail(&self, kind: &str, target: u64, err: &str) {
@@ -386,11 +380,12 @@ pub unsafe extern "C" fn w64_jit_init(
         imgs.clear();
         imgs.push(pe);
     }
-    if std::env::var("SOTTR_AOT_ONLY").map(|v| v != "0").unwrap_or(true) {
-        eng.precompile_all_and_lock();
-    } else {
-        eprintln!("[aot] WARNING SOTTR_AOT_ONLY=0: lazy compile fallback enabled (debug only, not a normal build path)");
-    }
+    // AOT-only, unconditionally: no env/setting can skip the
+    // precompile or re-enable lazy compilation (the old debug
+    // SOTTR_AOT_ONLY=0 escape hatch was removed in v1.1.0; the
+    // debug.sottrrecomp.env property could reach it in a shipped
+    // build). Guest entry runs only after this returns locked.
+    eng.precompile_all_and_lock();
     0
 }
 
@@ -407,7 +402,7 @@ pub unsafe extern "C" fn w64_jit_add_image(
     let eng = engine();
     let mut pe = MappedPe::from_memory(image_base, image_bytes, image_size);
     pe.runtime_entry_va = runtime_entry;
-    // cacheable stays false: see compile_target (exe-keyed cache file).
+    // cacheable stays false: see compile_target_outcome (exe-keyed cache file).
     let targets: Vec<u64> = if eng.aot_locked.load(Ordering::Acquire) {
         pe.harvest_targets()
     } else {

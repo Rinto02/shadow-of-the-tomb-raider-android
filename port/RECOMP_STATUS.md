@@ -1,6 +1,6 @@
 # Shadow of the Tomb Raider Android — Port Status & Verification Ledger
 
-Last updated: **2026-12-13** (v1.0.3). This ledger records only what has been verified for **this game**. Earlier versions of this file contained status/benchmark data inherited from the upstream runtime this project was forked from (a different game); those claims did not apply here and have been removed.
+Last updated: **2026-12-15** (v1.1.0, on-device precompiled AOT only; not published yet — final-APK device test first). This ledger records only what has been verified for **this game**. Earlier versions of this file contained status/benchmark data inherited from the upstream runtime this project was forked from (a different game); those claims did not apply here and have been removed.
 
 ## Target
 
@@ -18,10 +18,10 @@ Last updated: **2026-12-13** (v1.0.3). This ledger records only what has been ve
 
 ## Architecture
 
-- **CPU:** On-device x86-64 → ARM64 Cranelift Lazy JIT (`jit/`, `libsottrjit.a`, `sottrjit-v4`) with persistent disk code cache. Functions compile on demand as the game reaches them; the cache survives launches and in-place APK updates (stable signing).
+- **CPU:** On-device precompiled AOT only (`jit/`/`libsottrjit.a` legacy internal names, cache `sottrjit-v7` in `aot_cache`). The phone harvests and precompiles the user's own copy before guest entry, per-target failure isolation + negative cache, then locks. Execution lookup is cache-only: no lazy JIT, no compile-on-miss, no env/setting toggle; a locked miss is a loud named fatal. Cache survives launches and in-place APK updates (stable signing).
 - **Graphics:** Direct3D 11 + DXGI → DXVK-Native 1.9.2b (`gfx/dxvk/`, `gfx/hp_d3d11.cpp`) → Vulkan. DXVK is only the D3D11→Vulkan translation layer; game CPU code runs as native ARM64. No Wine/Box64/emulator. Optional ZeroFG frame generation (Off/x2/x3/x4, off by default) interposes the DXVK Vulkan presenter (`gfx/dxvk/zerofg_presenter.cpp`).
 - **Audio:** WASAPI → SDL3 AAudio (working in gameplay; quality still being tuned).
-- **Input:** XInput + Windows.Gaming.Input + Win32 raw input + customizable Layout A touch overlay (`PadView.java`, both joysticks, right-stick camera verified 2026-12-13), real gamepad with connected-name popup.
+- **Input:** XInput + Windows.Gaming.Input + Win32 raw input; native dynamic touch (`NativePadView.java`, default) + Classic Layout A (`PadView.java`); eclipse launcher with gamepad navigation; heavy-actions-only rumble (`sottr-rumble-v1`, threshold 128). Launcher/native-touch/nav/rumble in the final v1.1.0 APK are device-unproven until the test.
 - **Win64 runtime:** Clean-room implementations in `runtime/src/` adapted for this game (kernel32/user32/MSVCP/UCRT, offline-faked Steam with AppID `750920`, EOS offline/no-platform, Bink and other DLL stubs/semantics as needed).
 
 ## Verification Ledger
@@ -33,7 +33,7 @@ Last updated: **2026-12-13** (v1.0.3). This ledger records only what has been ve
 | Game import (~37.8 GB) into app storage | PASS | Launcher import on device |
 | APK stable signing, in-place update without re-copying game data | PASS | Confirmed on device 2026-12-11 |
 | Lara Croft face launcher icon in APK | PASS | Installed on device |
-| Lazy JIT compiles and caches SOTTR functions | PASS | Cache grew 4,692 → 9,792 → 22,271 functions across runs; persists between launches |
+| Historical (v1.0.3 and earlier): Lazy JIT compiled and cached SOTTR functions | PASS (historical) | Cache grew 4,692 → 9,792 → 22,271 functions across runs; persists between launches |
 | D3D11 device creation (DXVK-Native 1.9.2b, feature level `0xb000`) | PASS | Device logs |
 | DLC/bigfile scan completes | PASS | Device logs after MSVCP stream fixes |
 | Display-adapter check passes (SetupDi PCI enumeration) | PASS | `prop=7 -> Display`, HardwareID match, no MessageBox |
@@ -50,6 +50,18 @@ Last updated: **2026-12-13** (v1.0.3). This ledger records only what has been ve
 | Performance/graphics switches (5 + 12 individual) | **PASS (applied)** | Same log: all 12 graphics-compression switches applied (scale 100%); per-switch heat/FPS benefit still A/B testing |
 | **Layout A right joystick (camera)** | **PASS** | User device-tested 2026-12-13: both joysticks visible, right stick rotates camera (XInput RX/RY), ABXY above right stick; editor drag/resize separate (`RSTICK`) |
 | Saves, controls, audio quality | **PARTIAL** | Profile/saves pass, touch overlay + gamepad working; audio quality/long-session stability still being tuned |
+
+### v1.1.0 AOT evidence — Redmi Turbo 4 Pro, 2026-12-15
+
+| Milestone | Status | Evidence |
+|---|---|---|
+| On-device precompiled AOT, locked, gameplay | PASS | CI #112: 151,829 / 151,836 targets, `locked=1`, fail 7 isolated per target, no AOT miss in gameplay; 540p/low/60 System Vulkan ZeroFG off sample 28 FPS, CPU 43%, GPU 97%, battery 39 °C (GPU-bound, heat unresolved) |
+| Clean-cache startup | PASS | Cache cleared from Options, rebuilt, game started (2026-12-15) |
+| No lazy JIT path in shipped code | PASS (source) | `w64_jit_init` precompiles+locks unconditionally before guest entry; execution lookup cache-only; `SOTTR_AOT_ONLY` escape hatch deleted; locked miss = loud named fatal in `core.c` |
+| Private saves (`data/data`) + migration | PASS (CI #112 gameplay) | Uninstall deletes private saves; updates keep them |
+| Physical Y (no duplicate Tab/map) | PASS | Device-tested fixed |
+| Eclipse launcher + gamepad nav, native dynamic touch, heavy rumble, real-gamepad touch hide, ZeroFG in AOT build | NOT YET | In v1.1.0 code; final-APK device test pending. ZeroFG was verified in v1.0.2 only |
+| Texture/cache fix | NOT CLAIMED | Cold-cache slow texture loading is first-time only; extra DXVK cache work was dropped |
 
 ### Boot blockers fixed so far (2026-12-11, in order)
 

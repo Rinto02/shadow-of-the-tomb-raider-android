@@ -1380,7 +1380,7 @@ public class Launcher extends Activity {
         });
         resetPadBtn.setRow(getString(R.string.btn_reset_controller_short), null,
                 getString(R.string.reset_controller_detail));
-        if (BuildConfig.LAZY_JIT) {
+        {
             clearJitBtn = new RowButton(RowButton.SETTING);
             clearJitBtn.setOnClickListener(v -> {
                 File u = userDir(this);

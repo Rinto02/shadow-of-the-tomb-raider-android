@@ -1,18 +1,18 @@
 # Third-Party Notices
 
-This repository contains clean-room runtime, launcher, build tooling, and JIT glue code licensed under the MIT License (see `LICENSE`). It was forked from the MIT-licensed `resident-evil-2-android` Android recompilation runtime (Copyright (c) 2026 resident-evil-2-android contributors) and adapted for *Shadow of the Tomb Raider*. It contains **no** copyrighted game binaries or game assets.
+This repository contains clean-room runtime, launcher, build tooling, and AOT-compiler glue code licensed under the MIT License (see `LICENSE`). It was forked from zwaetschge's MIT-licensed `resident-evil-2-android` Android recompilation runtime (Copyright (c) 2026 resident-evil-2-android contributors) and adapted for *Shadow of the Tomb Raider*. It contains **no** copyrighted game binaries or game assets.
 
 Building the Android APK fetches and links the following open-source third-party projects:
 
 ## Cranelift (`cranelift-codegen`, `cranelift-frontend`)
 - **Project**: Bytecode Alliance / Wasmtime — <https://github.com/bytecodealliance/wasmtime>
 - **License**: Apache License 2.0 with LLVM Exception
-- **Usage**: On-device x86-64 → ARM64 / x86-64 code generation in the clean-room Lazy JIT (`jit/`).
+- **Usage**: On-device precompiled AOT only: x86-64 → ARM64 / x86-64 code generation before guest entry, no JIT during gameplay (`jit/` is a legacy internal directory name).
 
 ## `iced-x86`
 - **Project**: <https://github.com/icedland/iced>
 - **License**: MIT License
-- **Usage**: x86-64 instruction decoding in `jit/`.
+- **Usage**: x86-64 instruction decoding for the on-device AOT compiler in `jit/` (legacy internal name).
 
 ## DXVK Native 1.9.2b
 - **Project**: <https://github.com/Joshua-Ashton/dxvk-native> (upstream <https://github.com/doitsujin/dxvk>)

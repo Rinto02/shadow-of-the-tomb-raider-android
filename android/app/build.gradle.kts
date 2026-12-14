@@ -13,10 +13,8 @@ android {
         // strictly newer versionCode and installs as an in-place update
         // (same stable signing key) without wiping imported game data.
         versionCode = System.getenv("SOTTR_VERSION_CODE")?.toIntOrNull() ?: 19
-        versionName = "1.0.3"
+        versionName = "1.1.0"
         ndk { abiFilters += "arm64-v8a" }
-        val isLazy = System.getenv("SOTTR_LAZY_JIT") != "0"
-        buildConfigField("boolean", "LAZY_JIT", isLazy.toString())
     }
     buildFeatures { buildConfig = true }
     packaging {

@@ -1,11 +1,29 @@
 # Changelog
 
-## v1.0.3 (2026-12-13)
+## v1.1.0 (2026-12-15) — on-device precompiled AOT only; NOT published yet, device test first
+
+Major changes. **Bring your own game:** the clean APK contains no game files. You need your own legal PC Steam copy (`SOTTR.exe` + `.tiger` files) and import it in the launcher. No game files, AOT cache, or saves are included or shared. First launch precompiles on your phone and takes a while (phone will get warm — keep it plugged in, with free storage and RAM); later launches load from cache. Cold shader/pipeline caches can still make the very first gameplay session load textures slowly; that is first-time only, and this release does not claim a texture/cache fix.
+
+- **Lazy JIT removed — precompiled on-device AOT only + DXVK-Native.** The phone harvests and precompiles your own copy before guest entry, then locks the cache (`sottrjit-v7`, legacy internal name). Execution-time lookup is cache-only: no compile-on-miss, no JIT fallback, and the old `SOTTR_AOT_ONLY=0` debug escape hatch is deleted, so no env/setting can re-enable lazy compilation. An unharvested target is a loud named fatal (`AOT miss: unharvested guest target … (no JIT fallback)`). Device evidence (CI #112, Redmi Turbo 4 Pro): 151,829 / 151,836 targets locked, 7 bad/false targets isolated per target (per-target panic/failure isolation + negative cache), gameplay with no AOT miss, clean-cache startup tested. Sample only: 540p/low/60, System Vulkan, ZeroFG off — 28 FPS, CPU 43%, GPU 97%, battery 39 °C; GPU-bound, heat unresolved. A later AOT miss is still possible; other phones/game versions untested.
+- **Eclipse launcher:** approved jungle/gold eclipse design, title is the design image (never re-typeset), one bundled font everywhere, Start / Graphics / Controls / Options / Exit, plus launcher gamepad navigation (D-pad/stick, A/B, left/right values, LB/RB screens). Final-APK device test pending.
+- **Native dynamic touch controls** (default) for players without a gamepad: NAV / GAME / AIM / WEAPON states, arc cluster, weapon chip/bar, real held HERBS wheel, full editor tabs; **Classic Layout A retained**. Touch always on, hidden only for a real external gamepad (touch-hide device-unproven).
+- **Heavy-actions-only rumble** (`sottr-rumble-v1`): XInput + Windows.Gaming.Input motors to the phone vibrator, threshold 128, weak effects ignored. Device-unproven — which values the game sends is not yet in a log.
+- **Private saves:** profile/saves in private app storage (`data/data`), auto-migrated; uninstalling deletes them, in-place updates keep them.
+- **Physical Y fixed** (gamepad-only, no duplicate Tab/map). ZeroFG unchanged (verified in v1.0.2, not yet re-verified in the AOT build).
+- **Versioning/naming:** `versionName 1.1.0`, CI `versionCode = 1000 + run_number` (workflow filename kept legacy so it keeps increasing), artifact/APK renamed Lazy → AOT (`ShadowOfTheTombRaider-Android-AOT-1.1.0.apk`). About/version read `BuildConfig`, so they follow automatically.
+
+Credits: forked/adapted from zwaetschge's `resident-evil-2-android` runtime. ZeroFG by hy300leosquizz-ctrl. Graphics via DXVK-Native.
+
+https://github.com/Rinto02/shadow-of-the-tomb-raider-android
+
+Entries below v1.1.0 are **historical**: v1.0.3 and earlier really were Lazy JIT builds, and their JIT wording describes those builds, not current code.
+
+## v1.0.3 (2026-12-13) — historical, Lazy JIT
 
 - **Layout A on-screen controller (both joysticks) — verified on device:** right joystick added bottom-right for camera rotation (XInput RX/RY; previously right axes were sent as 0,0, so camera rotation was missing), ABXY diamond moved above it, D-pad above left stick, LB/LT + RB/RT rectangle shoulders, L3/R3/View/Menu kept. Right stick is independently draggable/resizable in Customize Controller Layout (saved as `RSTICK`); old saved layouts without it migrate ABXY/R3 to Layout A defaults so the camera stick is not covered. Dragging empty screen still looks around. User device-tested 2026-12-13: all good, camera rotation works.
 - **Loggers off, errors only:** unchanged from v1.0.2 — runtime `w64_log` drops verbose unless `W64_LOG=1`, DXVK `DXVK_LOG_LEVEL=none` / error level, watchdog and input logging opt-in only. Crash/fatal lines kept.
 
-## v1.0.2 (2026-12-13)
+## v1.0.2 (2026-12-13) — historical, Lazy JIT
 
 - **ZeroFG frame generation verified working on device** (Off / x2 / x3 / x4, off by default; hy300leosquizz-ctrl, Apache-2.0): x2 generated 1201 frames @ 3694 presents, skipped 0 (log `sottr-log-20261213-153015`, Redmi Turbo 4 Pro / Adreno 825, 540p/Balanced). 30 FPS cap recommended for consistent generation; HUD FPS counts real frames only.
 - **5 individual performance switches + 12 graphics-compression switches**, each on/off in Graphics & Controls (async compile, big-core affinity, frame latency, shader/pipeline cache, light Balanced; resolution scale 100/75/50%, texture/shadow, contact shadows, AO, SMAA, anisotropic, CAS, volumetrics, tessellation, reflections, LOD). Defaults 540p + 30 FPS cap.

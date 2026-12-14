@@ -1,18 +1,21 @@
 #!/bin/sh
-# One-shot Dual-Mode Android APK build for Shadow of the Tomb Raider (arm64-v8a):
-#   tools/build.sh --lazy                                  -> out/ShadowOfTheTombRaider-Android-Lazy-<ver>.apk
-#   tools/build.sh --aot <game dir | ZIP | SOTTR.exe> [opts] -> out/ShadowOfTheTombRaider-Android-AOT-<ver>.apk
+# One-shot Android APK build for Shadow of the Tomb Raider (arm64-v8a):
+#   tools/build.sh --clean                                 -> out/ShadowOfTheTombRaider-Android-AOT-<ver>.apk
+#     (clean APK, zero game files; on-device precompiled AOT only, no JIT
+#      during gameplay. --lazy is a deprecated alias for --clean.)
+#   tools/build.sh --aot <game dir | ZIP | SOTTR.exe> [opts] -> same APK name
+#     (legacy offline bundle; runtime ignores bundled bundles, see jit/src/cache.rs)
 set -e
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 
-MODE="lazy"
+MODE="clean"
 GAME=""
 EXTRA_AOT_ARGS=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --lazy)
-      MODE="lazy"; shift ;;
+    --clean|--lazy)
+      MODE="clean"; shift ;;
     --aot)
       MODE="aot"; GAME=${2:?--aot requires a path to your SOTTR folder, ZIP, or SOTTR.exe}; shift 2 ;;
     --caps|--tso|--limit|--jobs)
@@ -56,7 +59,7 @@ fi
 echo "== 1/7 third-party sources"
 sh tools/fetch_deps.sh
 
-echo "== 2/7 build clean-room Cranelift ARM64 JIT (libsottrjit.a)"
+echo "== 2/7 build clean-room Cranelift ARM64 AOT compiler (libsottrjit.a, legacy internal name)"
 export CARGO_HOME="${CARGO_HOME:-$ROOT/work/cargo}"
 export CC_aarch64_linux_android="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang"
 export AR_aarch64_linux_android="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar"
@@ -141,18 +144,13 @@ if [ -z "$SOTTR_KEYSTORE" ]; then
   fi
   export SOTTR_KEYSTORE="$KS" SOTTR_KEYSTORE_PASSWORD=android SOTTR_KEY_ALIAS=sottrrecomp SOTTR_KEY_PASSWORD=android
 fi
-export SOTTR_LAZY_JIT=1
 echo "sdk.dir=$SDK" > android/local.properties
 (cd android && sh ./gradlew -q --no-daemon assembleRelease)
 VER=$(grep -o 'versionName = "[^"]*"' android/app/build.gradle.kts | cut -d'"' -f2)
 mkdir -p out
 RAW="android/app/build/outputs/apk/release/app-release.apk"
 ALIGNED="$ROOT/work/sottr-aligned.apk"
-if [ "$MODE" = "aot" ]; then
-  OUT="out/ShadowOfTheTombRaider-Android-AOT-$VER.apk"
-else
-  OUT="out/ShadowOfTheTombRaider-Android-Lazy-$VER.apk"
-fi
+OUT="out/ShadowOfTheTombRaider-Android-AOT-$VER.apk"
 "$BT/zipalign" -f -P 16 4 "$RAW" "$ALIGNED"
 "$BT/apksigner" sign --ks "$SOTTR_KEYSTORE" --ks-pass "pass:$SOTTR_KEYSTORE_PASSWORD" \
   --ks-key-alias "$SOTTR_KEY_ALIAS" --key-pass "pass:$SOTTR_KEY_PASSWORD" \
