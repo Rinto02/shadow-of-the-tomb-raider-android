@@ -695,7 +695,7 @@ replace(PMC,
         "      if (hp_cache_diag && !hpCacheLogged.exchange(true))\n"
         "        hp_cache_diag(str::format(\"[cache] async=\", m_asyncEnabled ? \"on\" : \"off\",\n"
         "          \" async_threads=\", uint64_t(m_asyncThreads.size()),\n"
-        "          \" state_cache=\", m_stateCache ? \"on\" : \"off\",\n"
+        "          \" state_cache=\", m_stateCache != nullptr ? \"on\" : \"off\",\n"
         "          \" state_compiler_threads<=2 nice=+10\").c_str()); }\n"
         "  }")
 replace(PMC,
