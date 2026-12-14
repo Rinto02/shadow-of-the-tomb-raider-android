@@ -297,14 +297,19 @@ static int16_t inv(int16_t v) { return v == -32768 ? 32767 : (int16_t)-v; }
 
 /* Mirror hardware-pad buttons to keyboard too, same map as PadView.KEY_MAP,
  * so early keyboard-only dialogs register a real controller as well.
- * A/Menu share Enter: track the merged hw button mask for that VK. */
+ * A/Menu share Enter: track the merged hw button mask for that VK.
+ * Y is deliberately NOT mirrored (sottr-y-map-fix-v1): device-checked
+ * 2026-12-15, Y sent XInput Y + Tab, so the gameplay action also opened
+ * the map. Y is XInput/WGI only now; the map stays on View. Every other
+ * mirror is untouched: the user checked B and the menus working in
+ * SOTTR, and early dialogs may still rely on them. */
 static uint16_t g_hw_btn_mask;
 static void hw_pad_key(uint16_t bit, int down)
 {
     static const struct { uint16_t bit; int vk; } map[] = {
         {0x1000,0x0D},{0x0010,0x0D},{0x2000,0x1B},                 /* A Menu=Enter B=Esc */
         {0x0001,0x26},{0x0002,0x28},{0x0004,0x25},{0x0008,0x27},   /* D-Pad arrows */
-        {0x4000,0x52},{0x8000,0x09},{0x0100,0x51},{0x0200,0x45},   /* X=R Y=Tab LB=Q RB=E */
+        {0x4000,0x52},{0x0100,0x51},{0x0200,0x45},                 /* X=R LB=Q RB=E (Y: no Tab) */
         {0x0040,0x10},{0x0080,0x43},{0x0020,0x4D},                 /* LS=Shift RS=C View=M */
     };
     uint16_t prev = g_hw_btn_mask;
@@ -806,7 +811,8 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     /* Visible build/feature marker in stderr.log: proves what env the game
      * process actually received (2026-12-13 ZeroFG crash log had no
      * SOTTRZeroFG line, so hook-vs-env could not be separated). */
-    fprintf(stderr, "===== launch =====\n[SOTTRZeroFG] SDL_main start SOTTR_ZEROFG=%s\n",
+    fprintf(stderr, "===== launch =====\n[SOTTRZeroFG] SDL_main start SOTTR_ZEROFG=%s\n"
+                    "[input] sottr-y-map-fix-v1 hw-y=xinput-only touch-y=xinput-only other-mirrors=kept\n",
             getenv("SOTTR_ZEROFG") ? getenv("SOTTR_ZEROFG") : "<unset>");
     fflush(stderr);
     /* Release logging is errors-only (v1.0.2): DXVK info/warn was forced

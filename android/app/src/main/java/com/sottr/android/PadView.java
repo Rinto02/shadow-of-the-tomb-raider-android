@@ -83,6 +83,7 @@ public class PadView extends View {
     private boolean dragActive; // only drag when touch started on an element
     private static boolean isDpad(int i) { return i >= 8 && i <= 11; }
     private final String touchMode;
+    private static boolean yFixLogged;
     private float scale = 1f;
     private int lastW, lastH;
     private float lookX, lookY;
@@ -192,6 +193,10 @@ public class PadView extends View {
         small.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD));
         small.setTextAlign(Paint.Align.CENTER);
         loadCustom();
+        if (!yFixLogged) {
+            yFixLogged = true;
+            android.util.Log.i("SOTTRRecomp", "[input] sottr-y-map-fix-v1 touch-y=xinput-only other-mirrors=kept");
+        }
         handler.postDelayed(contextPoll, 600);
     }
 
@@ -591,10 +596,15 @@ public class PadView extends View {
     /* Every button also sends its keyboard key. At dialogs/menus
      * (contextMode: cursor shown or profile prompt) A sends ONLY Enter
      * and B ONLY Esc - the extra Space/C gameplay keys sent alongside
-     * before could cancel/toggle the YES/NO choice. In gameplay A=Space
-     * (jump), B=C (crouch), X=E, Y=Tab, LB=Shift, RB=F, LT/RMB aim,
+     * before could cancel/toggle the YES/NO choice. In gameplay A=Enter,
+     * B=C (crouch), X=E, LB=Shift, RB=F, LT/RMB aim,
      * RT/LMB bow, L3=Shift sprint, R3=Q instinct, View=M map,
-     * Menu=Esc, D-pad=arrows (+H heal on Up in gameplay). */
+     * Menu=Esc, D-pad=arrows (+H heal on Up in gameplay).
+     * Y is deliberately NOT mirrored (sottr-y-map-fix-v1): Y + Tab opened
+     * the map on top of the gameplay action (device-checked on the
+     * physical pad 2026-12-15; touch had the identical Y=Tab entry).
+     * Y is XInput/WGI only; the map stays on VIEW. All other mirrors are
+     * kept exactly as device-verified. */
     private static final int[][] KEY_MAP_DIALOG = {
         {A, 0x0D}, {B, 0x1B}, {START, 0x0D}, {BACK, 0x1B},
         {DPAD_UP, 0x26}, {DPAD_DOWN, 0x28}, {DPAD_LEFT, 0x25}, {DPAD_RIGHT, 0x27},
@@ -602,7 +612,7 @@ public class PadView extends View {
     private static final int[][] KEY_MAP_GAME = {
         {A, 0x0D}, {B, 0x43}, {START, 0x1B}, {BACK, 0x4D},
         {DPAD_UP, 0x26}, {DPAD_DOWN, 0x28}, {DPAD_LEFT, 0x25}, {DPAD_RIGHT, 0x27},
-        {X, 0x45}, {Y, 0x09}, {LB, 0x10}, {RB, 0x46}, {LS, 0x10}, {RS, 0x51},
+        {X, 0x45}, {LB, 0x10}, {RB, 0x46}, {LS, 0x10}, {RS, 0x51},
         {LT, 0x02}, {RT, 0x01},
     };
     private void recompute() {
