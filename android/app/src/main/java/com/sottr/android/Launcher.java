@@ -520,7 +520,7 @@ public class Launcher extends Activity {
         sb.append("=== Shadow of the Tomb Raider Android Diagnostic Header ===\n");
         sb.append("App: v").append(BuildConfig.VERSION_NAME)
           .append(" (code ").append(BuildConfig.VERSION_CODE)
-          .append(", on-device AOT aot=on-device-v3 aot-harvest-v2 aot-compile-v3 sottrjit-v7 sync-transition-v1 code-l1=8192 com-cache=512 hud=5ms registry=loaded sottr-eclipse-launcher-v1 pad-nav=1)").append(")\n");
+          .append(", on-device AOT aot=on-device-v3 aot-harvest-v2 aot-compile-v3 sottrjit-v7 sync-transition-v1 code-l1=8192 com-cache=512 hud=5ms registry=loaded sottr-eclipse-launcher-v1 pad-nav=1 touch-back=1)").append(")\n");
         sb.append("Device: ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL)
           .append(" (Android ").append(Build.VERSION.RELEASE).append(" / API ").append(Build.VERSION.SDK_INT);
         if (Build.VERSION.SDK_INT >= 31 && Build.SOC_MODEL != null && !Build.SOC_MODEL.isEmpty()) {
@@ -880,10 +880,49 @@ public class Launcher extends Activity {
         }
     }
 
-    /** A Confirm / B Back (/ Change) bar from the approved screens. */
+    /** A Confirm / B Back (/ Change) bar from the approved screens.
+     *  touch-back=1: on Graphics / Controls / Options the first item is
+     *  a real gold touch button (back arrow + localized Back), not just
+     *  a gamepad hint -- device test 2026-12-15 found no way back by
+     *  touch. It runs the same backAction() as phone Back, so sections
+     *  return Home with settings/focus kept; the editor keeps its own
+     *  visible Cancel and an import keeps its visible Cancel button
+     *  (touch Back never silently cancels an import). Home keeps the
+     *  approved hints only, Exit is already a menu row. */
     private class FooterView extends View {
         boolean showChange;
+        boolean showTouchBack;
+        private final RectF touchBackRect = new RectF();
+        private boolean touchBackPressed;
         FooterView() { super(Launcher.this); setClickable(false); }
+        @Override public boolean onTouchEvent(MotionEvent e) {
+            if (!showTouchBack || touchBackRect.isEmpty()) return false;
+            boolean inside = touchBackRect.contains(e.getX(), e.getY());
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    if (!inside) return false;
+                    touchBackPressed = true;
+                    invalidate();
+                    return true;
+                case MotionEvent.ACTION_MOVE:
+                    if (touchBackPressed != inside) {
+                        touchBackPressed = inside;
+                        invalidate();
+                    }
+                    return true;
+                case MotionEvent.ACTION_UP:
+                    touchBackPressed = false;
+                    invalidate();
+                    if (inside) backAction();
+                    return true;
+                case MotionEvent.ACTION_CANCEL:
+                    touchBackPressed = false;
+                    invalidate();
+                    return true;
+                default:
+                    return false;
+            }
+        }
         @Override protected void onDraw(Canvas cv) {
             float w = getWidth(), h = getHeight();
             Path path = chamferPath(u(3), u(3), w - u(6), h - u(6), u(26));
@@ -898,9 +937,67 @@ public class Launcher extends Activity {
             p.setColor(Color.argb(190, 190, 220, 220));
             cv.drawPath(path, p);
             float x = u(42);
+            if (showTouchBack) {
+                x = drawTouchBack(cv, x, h);
+                // The touch button wins the space; gamepad hints follow
+                // only while they still fit inside the panel (German).
+                String confirm = getString(R.string.launcher_confirm);
+                if (x + u(34) + hintWidth(confirm) <= w - u(24)) {
+                    x = drawHint(cv, x + u(34), h, "A", confirm);
+                    String change = getString(R.string.launcher_change);
+                    if (showChange && x + u(34) + hintWidth(change) <= w - u(24)) {
+                        drawHint(cv, x + u(34), h, "‹›", change);
+                    }
+                }
+                return;
+            }
+            touchBackRect.setEmpty();
             x = drawHint(cv, x, h, "A", getString(R.string.launcher_confirm));
             x = drawHint(cv, x + u(34), h, "B", getString(R.string.launcher_back));
             if (showChange) drawHint(cv, x + u(34), h, "‹›", getString(R.string.launcher_change));
+        }
+        private float hintWidth(String label) {
+            return u(58) + u(16) + uiPaint(27, CREAM).measureText(label);
+        }
+        /** Big gold touch target: drawn back arrow + localized label. */
+        private float drawTouchBack(Canvas cv, float x, float h) {
+            String label = getString(R.string.launcher_back);
+            Paint tp = uiPaint(30, Color.rgb(255, 240, 210));
+            float bw = Math.max(u(210), u(92) + tp.measureText(label) + u(34));
+            float bh = Math.min(h - u(16), u(80));
+            float y = (h - bh) / 2f;
+            touchBackRect.set(x, y, x + bw, y + bh);
+            Path btn = chamferPath(x, y, bw, bh, u(18));
+            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            p.setShader(new LinearGradient(0, y, 0, y + bh,
+                    touchBackPressed
+                            ? new int[]{Color.rgb(230, 150, 52), Color.rgb(150, 88, 22)}
+                            : new int[]{Color.rgb(176, 104, 28), Color.rgb(70, 38, 8)},
+                    null, Shader.TileMode.CLAMP));
+            cv.drawPath(btn, p);
+            p.setShader(null);
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(u(touchBackPressed ? 4.5f : 3.5f));
+            p.setColor(Color.rgb(255, 198, 96));
+            cv.drawPath(btn, p);
+            // Back arrow sign, drawn (never a font-glyph gamble).
+            Paint ap = new Paint(Paint.ANTI_ALIAS_FLAG);
+            ap.setStyle(Paint.Style.STROKE);
+            ap.setStrokeWidth(u(6));
+            ap.setStrokeCap(Paint.Cap.ROUND);
+            ap.setStrokeJoin(Paint.Join.ROUND);
+            ap.setColor(Color.rgb(255, 240, 210));
+            float ax = x + u(30), ay = h / 2f, aw = u(38), ah = u(17);
+            Path arrow = new Path();
+            arrow.moveTo(ax + aw, ay);
+            arrow.lineTo(ax, ay);
+            arrow.moveTo(ax + u(18), ay - ah);
+            arrow.lineTo(ax, ay);
+            arrow.lineTo(ax + u(18), ay + ah);
+            cv.drawPath(arrow, ap);
+            tp.setShadowLayer(u(3), 0, u(2), Color.argb(200, 0, 0, 0));
+            cv.drawText(label, x + u(92), h / 2f + tp.getTextSize() * 0.36f, tp);
+            return x + bw;
         }
         private float drawHint(Canvas cv, float x, float h, String key, String label) {
             float s = u(58), y = (h - s) / 2f;
@@ -1142,6 +1239,9 @@ public class Launcher extends Activity {
         }
         if (footer != null) {
             footer.showChange = screen == SCREEN_GRAPHICS || screen == SCREEN_CONTROLS;
+            footer.showTouchBack = screen != SCREEN_HOME;
+            footer.setContentDescription(footer.showTouchBack
+                    ? getString(R.string.launcher_back) : null);
             footer.invalidate();
         }
         if (screen == SCREEN_CONTROLS) {
@@ -1875,7 +1975,7 @@ public class Launcher extends Activity {
             opacity.setProgress(80);
         });
         bar.addView(reset);
-        Button cancel = padEditorButton(getString(R.string.btn_pad_editor_cancel));
+        Button cancel = padEditorButton("\u2190 " + getString(R.string.btn_pad_editor_cancel));
         bar.addView(cancel);
         Button done = padEditorButton(getString(R.string.btn_pad_editor_done));
         bar.addView(done);

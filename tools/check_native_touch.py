@@ -204,6 +204,17 @@ check("refreshTouchVisibility" in activity and "padView.clearInput(\"pause\")" i
       "activity pause/focus/visibility wiring missing")
 check("removeCallbacks(touchStartupConfirm)" in activity, "startup confirm not removed on destroy")
 
+# ---- launcher touch Back (touch-back=1, device-found 2026-12-15) ----
+check("touch-back=1" in launcher, "touch-back=1 marker missing")
+check("footer.showTouchBack = screen != SCREEN_HOME" in lflat,
+      "touch Back must show on Graphics/Controls/Options, not Home")
+check("drawTouchBack" in launcher and "touchBackRect.contains" in lflat,
+      "touch Back button/hit rect missing")
+check("if (inside) backAction();" in lflat,
+      "touch Back must run the same backAction() as phone Back")
+check(en.get("launcher_back","").strip() and de.get("launcher_back","").strip(),
+      "launcher_back missing EN/DE")
+
 # CI runs this check before the expensive build.
 wf = read(ROOT / ".github/workflows/build-lazy-apk.yml")
 check("tools/check_native_touch.py" in wf, "CI workflow does not run check_native_touch.py")
