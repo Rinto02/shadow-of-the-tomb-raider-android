@@ -139,9 +139,9 @@ jobs:
         with:
           path: |
             .ci-cache/ccache
-          key: native-${{ hashFiles('docker/Dockerfile', 'android/native/CMakeLists.txt', 'gfx/dxvk/CMakeLists.txt') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: native-${{ hashFiles('docker/Dockerfile', 'android/native/CMakeLists.txt', 'tools/build_dxvk_android.sh', 'gfx/dxvk_modern/**', 'gfx/dxvk/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            native-${{ hashFiles('docker/Dockerfile', 'android/native/CMakeLists.txt', 'gfx/dxvk/CMakeLists.txt') }}-
+            native-${{ hashFiles('docker/Dockerfile', 'android/native/CMakeLists.txt', 'tools/build_dxvk_android.sh', 'gfx/dxvk_modern/**', 'gfx/dxvk/**') }}-
             native-
 
       - name: Restore Gradle cache
@@ -216,10 +216,84 @@ jobs:
           SOTTR_KEY_ALIAS: sottrrecomp
           SOTTR_KEY_PASSWORD: ${{ secrets.SOTTR_KEY_PASSWORD }}
         run: |
-          chmod +x build.sh tools/build.sh tools/build_android_so.sh tools/fetch_deps.sh
+          chmod +x build.sh tools/build.sh tools/build_android_so.sh tools/build_dxvk_android.sh tools/fetch_deps.sh
           ./build.sh --clean
           ls -lh out/*.apk out/SHA256SUMS.txt
           cat out/SHA256SUMS.txt
+
+      # dual-dxvk-v1 artifact proof, before anything is uploaded: both
+      # game libraries and the real DXVK 3.2.1 shared libraries in the
+      # APK, the markers each backend actually logs, DT_NEEDED wiring
+      # (libmain needs DXVK, libmain19 must not), no versioned DXVK
+      # soname, ZeroFG in both backends, and the host COM-ranges test.
+      # CI green here is build proof only, never device proof.
+      - name: Verify artifact (dual-dxvk-v1 libs, markers, no game files)
+        run: |
+          ls -lh out/
+          APK="$(ls out/ShadowOfTheTombRaider-Android-AOT-*.apk | head -n1)"
+          test -n "$APK" && test -s "$APK"
+          unzip -l "$APK" > /tmp/apk-list.txt
+          grep -E "lib/arm64-v8a/.*\.so" /tmp/apk-list.txt
+          for l in libmain.so libmain19.so libdxvk_dxgi.so libdxvk_d3d11.so libdxvk_d3d10core.so libSDL3.so; do
+            grep -q -F "lib/arm64-v8a/$l" /tmp/apk-list.txt || { echo "::error::missing from APK: $l"; exit 1; }
+          done
+          J=android/app/src/main/jniLibs/arm64-v8a
+          strings "$J/libmain.so" > /tmp/libmain.strings
+          strings "$J/libmain19.so" > /tmp/libmain19.strings
+          unzip -p "$APK" 'classes*.dex' | strings > /tmp/dex.strings
+          # Modern backend (libmain): SOTTR dxvk-modern-v1 wiring/COM
+          # markers (ROTTR called the COM step v2; the strings below are
+          # the ones in gfx/dxvk_modern + runtime/src/native_call.c) + ZeroFG.
+          grep -m1 -F 'dxvk-modern-v1 DXVK 3.2.1' /tmp/libmain.strings
+          grep -m1 -F 'dxvk-modern-v1 DXVK 3.2.1 com-libs=' /tmp/libmain.strings
+          grep -m1 -F '[dxvk] com range %s code' /tmp/libmain.strings
+          grep -m1 -F 'dxvk-modern-v1 FAILED com range registration' /tmp/libmain.strings
+          grep -m1 -F 'dxvk-modern-v1 DXVK 3.2.1 libs-wired=' /tmp/libmain.strings
+          grep -m1 -F 'dxvk-modern-v1 create-device adapter=' /tmp/libmain.strings
+          grep -m1 -F 'SOTTR_DXVK_EXE_PATH' /tmp/libmain.strings
+          grep -m1 -F 'zerofg-gipa=1 cache=dxvk321' /tmp/libmain.strings
+          grep -m1 -F 'ZeroFG x%d requested' /tmp/libmain.strings
+          grep -m1 -F 'SOTTR_ZEROFG' /tmp/libmain.strings
+          # 1.9 backend (libmain19): its own marker + ZeroFG, and none of
+          # the modern wiring strings (a relabelled single backend fails).
+          grep -m1 -F 'dual-dxvk-v1 backend=dxvk-native-1.9' /tmp/libmain19.strings
+          grep -m1 -F 'ZeroFG x%d requested' /tmp/libmain19.strings
+          ! grep -q -F 'libs-wired=' /tmp/libmain19.strings
+          ! grep -q -F 'com-libs=' /tmp/libmain19.strings
+          # Java selection + modern-only shader-cache namespace.
+          grep -m1 -F '[driver] dual-dxvk-v1 backend=' /tmp/dex.strings
+          grep -m1 -F 'dual-dxvk-v1 backend=dxvk-3.2.1 shader-cache=' /tmp/dex.strings
+          grep -m1 -F 'dxvk321' /tmp/dex.strings
+          # Real DXVK 3.2.1 libraries, taken from the APK itself.
+          unzip -p "$APK" lib/arm64-v8a/libdxvk_d3d11.so > /tmp/dxvk_d3d11.so
+          unzip -p "$APK" lib/arm64-v8a/libdxvk_dxgi.so > /tmp/dxvk_dxgi.so
+          strings /tmp/dxvk_d3d11.so > /tmp/dxvk_d3d11.strings
+          strings /tmp/dxvk_dxgi.so > /tmp/dxvk_dxgi.strings
+          grep -m1 -F 'dxvk-modern-v1 DXVK 3.2.1 (83247ae)' /tmp/dxvk_d3d11.strings
+          grep -m1 -F 'dxvk-modern-v1 DXVK 3.2.1 (83247ae)' /tmp/dxvk_dxgi.strings
+          grep -m1 -F 'zerofg-gipa=1' /tmp/dxvk_d3d11.strings
+          grep -m1 -F 'zerofg-gipa=1' /tmp/dxvk_dxgi.strings
+          grep -m1 -F 'Found device:' /tmp/dxvk_d3d11.strings
+          grep -m1 -F 'dxvk-modern-v3 shared Vulkan device reused call=' /tmp/dxvk_d3d11.strings
+          grep -m1 -F 'dxvk-modern-v3 shared Vulkan device created call=' /tmp/dxvk_dxgi.strings
+          grep -m1 -F 'dxvk-modern-v4 float-controls=sz-off-qualcomm driverID=' /tmp/dxvk_d3d11.strings
+          grep -m1 -F 'dxvk-modern-v5 present-alpha=forced-1 swapchain-format=' /tmp/dxvk_d3d11.strings
+          grep -m1 -F 'SOTTR_DXVK_EXE_PATH' /tmp/dxvk_d3d11.strings
+          ! grep -q -F 'cutscene=missing' /tmp/dxvk_d3d11.strings
+          ! grep -q -F 'cutscene=missing' /tmp/dxvk_dxgi.strings
+          # Linkage: libmain DT_NEEDEDs both DXVK libraries, libmain19
+          # needs no libdxvk_* at all, and no versioned soname anywhere
+          # (a libdxvk_*.so.0 cannot load from an APK).
+          readelf -d "$J/libmain.so" | grep NEEDED
+          readelf -d "$J/libmain.so" | grep -q 'libdxvk_d3d11.so'
+          readelf -d "$J/libmain.so" | grep -q 'libdxvk_dxgi.so'
+          readelf -d "$J/libmain19.so" | grep NEEDED
+          ! readelf -d "$J/libmain19.so" | grep -q 'libdxvk_'
+          ! readelf -d /tmp/dxvk_d3d11.so | grep -E 'libdxvk_[a-z0-9]*\.so\.'
+          ! readelf -d /tmp/dxvk_dxgi.so | grep -E 'libdxvk_[a-z0-9]*\.so\.'
+          cc -std=c11 -Wall -Wextra -Werror tests/test_native_ranges.c -o /tmp/test_native_ranges && /tmp/test_native_ranges
+          ! grep -Eiq '\.(exe|tiger)$' /tmp/apk-list.txt
+          echo "dual-dxvk-v1 artifact verify PASS (build proof only, device-unproven)"
 
       # ---- Save caches even if the build failed (if: always()) ----
       # Per-run unique keys: a cache entry is immutable, so reusing the
@@ -238,6 +312,10 @@ jobs:
         run: |
           if [ -f third_party/SDL3-3.2.12/CMakeLists.txt ] \
              && [ -d third_party/dxvk-native/src ] \
+             && [ -f third_party/dxvk-3.2.1/meson.build ] \
+             && [ -f third_party/dxvk-3.2.1/subprojects/dxbc-spirv/meson.build ] \
+             && [ -f third_party/ZeroFG/CMakeLists.txt ] \
+             && [ -f third_party/Vulkan-Headers/include/vulkan/vulkan.h ] \
              && [ -f third_party/libadrenotools/CMakeLists.txt ]; then
             echo "ok=true" >> "$GITHUB_OUTPUT"
           else
@@ -268,7 +346,7 @@ jobs:
         with:
           path: |
             .ci-cache/ccache
-          key: native-${{ hashFiles('docker/Dockerfile', 'android/native/CMakeLists.txt', 'gfx/dxvk/CMakeLists.txt') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: native-${{ hashFiles('docker/Dockerfile', 'android/native/CMakeLists.txt', 'tools/build_dxvk_android.sh', 'gfx/dxvk_modern/**', 'gfx/dxvk/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Save Gradle cache
         if: always()

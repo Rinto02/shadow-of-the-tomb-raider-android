@@ -29,6 +29,7 @@ void* hp_wsi_window_handle(void);
 void hp_wsi_present_begin(void);
 void hp_wsi_present_end(void);
 void w64_sem_release(uint64_t h);
+int w64_native_image(uint64_t va);   // runtime/src/native_call.c: game library + DXVK libraries
 }
 
 extern "C" HRESULT WINAPI D3D11CreateDevice(IDXGIAdapter*, D3D_DRIVER_TYPE, HMODULE, UINT,
@@ -60,8 +61,14 @@ template <class T> int probe(void* self, uint64_t fn, const Slot* slots, int n) 
     IUnknown* u = static_cast<IUnknown*>(self);
     void** vt0 = *reinterpret_cast<void***>(self);
     int cand = 0;       // only ask the object (QueryInterface) when fn sits in one of the slots
+    // dxvk-modern-v2: a small DXVK vtable (factory) is probed for
+    // context-sized slot indexes; never read a slot outside the
+    // registered host images, where a shared library's segment
+    // may simply end.
     for (int i = 0; i < n; i++)
-        if (slots[i].idx >= 0 && reinterpret_cast<uint64_t>(vt0[slots[i].idx]) == fn) cand = 1;
+        if (slots[i].idx >= 0 &&
+            w64_native_image(reinterpret_cast<uint64_t>(vt0 + slots[i].idx)) &&
+            reinterpret_cast<uint64_t>(vt0[slots[i].idx]) == fn) cand = 1;
     if (!cand) return 0;
     void* p = nullptr;
     if (FAILED(u->QueryInterface(__uuidof(T), &p)) || !p) return 0;
@@ -70,7 +77,9 @@ template <class T> int probe(void* self, uint64_t fn, const Slot* slots, int n) 
     if (!same) return 0;
     void** vt = *reinterpret_cast<void***>(self);
     for (int i = 0; i < n; i++)
-        if (slots[i].idx >= 0 && reinterpret_cast<uint64_t>(vt[slots[i].idx]) == fn) return slots[i].kind;
+        if (slots[i].idx >= 0 &&
+            w64_native_image(reinterpret_cast<uint64_t>(vt + slots[i].idx)) &&
+            reinterpret_cast<uint64_t>(vt[slots[i].idx]) == fn) return slots[i].kind;
     return 0;
 }
 
@@ -602,7 +611,13 @@ extern "C" int32_t hp_native_desc_call(int kind, void* self, uint64_t fn, void* 
 
 extern "C" int32_t hp_d3d11_create_device(void* adapter, uint32_t driver, uint32_t flags, const void* levels,
                                           uint32_t nlevels, uint32_t sdk, void** device, void* level, void** context) {
+#if defined(SOTTR_DXVK19) || !defined(__ANDROID__)
     if (!getenv("DXVK_STATE_CACHE_PATH") && w64_userdir[0]) setenv("DXVK_STATE_CACHE_PATH", w64_userdir, 0);
+#else
+    // 3.2.1 has no DXVK_STATE_CACHE_PATH; Java normally sets the
+    // versioned per-import dxvk321 namespace, this is only a fallback.
+    if (!getenv("DXVK_SHADER_CACHE_PATH") && w64_userdir[0]) setenv("DXVK_SHADER_CACHE_PATH", w64_userdir, 0);
+#endif
 #ifndef __ANDROID__
     // host test: present into an X window (Xvfb), sized like the runtime's screen
     if (!hp_wsi_window_handle()) {
@@ -611,7 +626,43 @@ extern "C" int32_t hp_d3d11_create_device(void* adapter, uint32_t driver, uint32
         hp_wsi_host_open(w, h);
     }
 #endif
+    {   // Once: backend + cache namespace + log level actually in
+        // effect, so a device log never has to guess which DXVK ran.
+        // 3.2.1 has no state/pipeline cache and no DXVK_ASYNC
+        // (upstream compiler workers); do not log dead knobs as live.
+        static int once;
+        if (!once) {
+            once = 1;
+#if defined(SOTTR_DXVK19) || !defined(__ANDROID__)
+            w64_log_error("[dxvk] dual-dxvk-v1 backend=dxvk-native-1.9 state-cache-path=%s",
+                          getenv("DXVK_STATE_CACHE_PATH") ? getenv("DXVK_STATE_CACHE_PATH") : "(unset)");
+#else
+            w64_log_error("[dxvk] dxvk-modern-v1 DXVK 3.2.1 backend=dxvk-3.2.1 zerofg-gipa=1 shader-cache-path=%s DXVK_LOG_LEVEL=%s",
+                          getenv("DXVK_SHADER_CACHE_PATH") ? getenv("DXVK_SHADER_CACHE_PATH") : "(unset)",
+                          getenv("DXVK_LOG_LEVEL") ? getenv("DXVK_LOG_LEVEL") : "(unset)");
+#endif
+        }
+    }
     flags &= ~uint32_t(D3D11_CREATE_DEVICE_DEBUG);
+#if defined(__ANDROID__) && !defined(SOTTR_DXVK19)
+    {   // dxvk-modern-v3 (ROTTR): exact guest arguments, sparse
+        // (device creation only). ROTTR's failing CI #37 call was
+        // the no-output feature-level probe DXVK answers S_FALSE
+        // for; prove the output pointers and requested levels
+        // instead of inferring them. Arguments pass through unchanged.
+        char lv[96] = "-";
+        if (levels && nlevels) {
+            size_t n = 0;
+            for (uint32_t i = 0; i < nlevels && i < 8; i++)
+                n += size_t(std::snprintf(lv + n, sizeof lv - n, "%s%#x", i ? "," : "",
+                                          unsigned(static_cast<const uint32_t*>(levels)[i])));
+        }
+        w64_log_error("[d3d11] dxvk-modern-v1 create-device adapter=%p driver=%u flags=%#x sdk=%u levels=%u [%s] out-device=%d out-level=%d out-context=%d probe=%d",
+                      adapter, driver, flags, sdk, nlevels, lv,
+                      device != nullptr, level != nullptr, context != nullptr,
+                      !device && !context);
+    }
+#endif
     HRESULT hr = D3D11CreateDevice(static_cast<IDXGIAdapter*>(adapter), D3D_DRIVER_TYPE(driver), nullptr, flags,
                                    static_cast<const D3D_FEATURE_LEVEL*>(levels), nlevels, sdk,
                                    reinterpret_cast<ID3D11Device**>(device), static_cast<D3D_FEATURE_LEVEL*>(level),
@@ -620,7 +671,10 @@ extern "C" int32_t hp_d3d11_create_device(void* adapter, uint32_t driver, uint32
     if (device && *device) fl = static_cast<ID3D11Device*>(*device)->GetFeatureLevel();
     w64_log("[d3d11] D3D11CreateDevice(adapter %p, driver %u, flags %#x, %u levels) -> %#x, feature level %#x",
             adapter, driver, flags, nlevels, unsigned(hr), fl);
-    if (hr != 0)
+    // FAILED, not hr != 0: a no-output feature-level probe is
+    // answered S_FALSE (1) by DXVK, which is success, not a failure
+    // line in every device log.
+    if (FAILED(hr))
         w64_log_error("[d3d11] D3D11CreateDevice failed hr=%#x adapter=%p driver=%u flags=%#x levels=%u",
                       unsigned(hr), adapter, driver, flags, nlevels);
     return hr;

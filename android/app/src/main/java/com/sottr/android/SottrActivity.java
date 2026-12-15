@@ -34,8 +34,10 @@ import java.io.InputStream;
 
 /**
  * Runs Shadow of the Tomb Raider via clean-room on-device precompiled AOT only (no JIT during gameplay):
- * SDL3 hosts the Vulkan surface, input and audio; libmain.so hosts the Win64 runtime,
- * Cranelift ARM64 AOT compiler, WASAPI audio sink, libadrenotools Vulkan loader, and Direct3D 11 via DXVK Native.
+ * SDL3 hosts the Vulkan surface, input and audio; the game library (dual-dxvk-v1:
+ * libmain.so = DXVK 3.2.1 for an imported custom driver, libmain19.so = DXVK-Native
+ * 1.9.2b for System / Auto / bundled Turnip) hosts the Win64 runtime, Cranelift ARM64
+ * AOT compiler, WASAPI audio sink, libadrenotools Vulkan loader, and Direct3D 11 via DXVK.
  */
 public class SottrActivity extends SDLActivity {
     /** Split perf switch: intent extra wins, else saved pref (inheriting legacy master). */
@@ -164,8 +166,52 @@ public class SottrActivity extends SDLActivity {
         }
     };
 
+    /* dual-dxvk-v1 (branch modern-dxvk, adapted from ROTTR): two complete
+     * game libraries ship in the APK.
+     *   libmain.so   = DXVK 3.2.1, only for an imported custom driver
+     *   libmain19.so = DXVK-Native 1.9.2b, for System / Auto / bundled
+     *                  Turnip (in ROTTR, 3.2.1 showed a black scene on the
+     *                  Qualcomm System driver; SOTTR itself is unproven)
+     * Decided once and cached, before the libraries load; the game process
+     * is killed in onDestroy, so a changed driver takes effect on the next
+     * start. The launcher intent wins: it says exactly "custom" only when
+     * findSelected() resolved a real import, so a stale "custom:<deleted>"
+     * pref can never select 3.2.1. Without an intent extra, the saved
+     * selection is resolved the same way. Limit: if a custom driver fails
+     * its native probe and falls back to System, 3.2.1 is already loaded. */
+    private Boolean modernDxvk;
+
+    private boolean useModernDxvk() {
+        if (modernDxvk == null) {
+            android.content.Intent in = getIntent();
+            String vkMode = in != null ? in.getStringExtra("vk_driver") : null;
+            modernDxvk = vkMode != null ? "custom".equals(vkMode)
+                    : VulkanDriverManager.findSelected(this,
+                            getSharedPreferences(Launcher.PREFS, MODE_PRIVATE)) != null;
+            Log.i("SOTTRRecomp", "[driver] dual-dxvk-v1 backend="
+                    + (modernDxvk ? "dxvk-3.2.1" : "dxvk-native-1.9"));
+        }
+        return modernDxvk;
+    }
+
+    /* dual-dxvk-v1: cache namespace for the modern backend only. A custom
+     * import lives in filesDir/drivers/drv_<import time>/, so its directory
+     * name is already a stable, unique per-import id: re-importing a driver
+     * gets a fresh 3.2.1 shader cache instead of trusting a blob an earlier
+     * build of it wrote. (ROTTR's driver-cache-v1 re-namespacing of the 1.9
+     * and Mesa caches is deliberately NOT imported: the released 1.9 cache
+     * locations stay exactly where v1.1.0 left them.) */
+    private static String modernCacheKey(String customDir) {
+        String base = customDir != null ? new File(customDir).getName() : "";
+        base = base.replaceAll("[^A-Za-z0-9._-]", "_");
+        if (base.isEmpty() || ".".equals(base) || "..".equals(base)) {
+            base = Integer.toHexString(String.valueOf(customDir).hashCode());
+        }
+        return "custom-" + base;
+    }
+
     @Override protected String[] getLibraries() {
-        return new String[] { "SDL3", "main" };
+        return new String[] { "SDL3", useModernDxvk() ? "main" : "main19" };
     }
 
     @Override protected String[] getArguments() {
@@ -515,23 +561,48 @@ public class SottrActivity extends SDLActivity {
         mesaCache.mkdirs();
         nativeSetenv("SOTTR_MESA_CACHE_DIR", mesaCache.getAbsolutePath());
         String vkMode = (in != null && in.hasExtra("vk_driver")) ? in.getStringExtra("vk_driver") : null;
+        String customDir = null;
         if ("custom".equals(vkMode)) {
+            customDir = in.getStringExtra("vk_dir");
             nativeSetenv("SOTTR_VK_DRIVER", "custom");
-            nativeSetenv("SOTTR_VK_DRIVER_DIR", in.getStringExtra("vk_dir"));
+            nativeSetenv("SOTTR_VK_DRIVER_DIR", customDir);
             nativeSetenv("SOTTR_VK_DRIVER_LIB", in.getStringExtra("vk_lib"));
             nativeSetenv("SOTTR_VK_DRIVER_NAME", in.getStringExtra("vk_name"));
         } else if (vkMode != null) {
-            nativeSetenv("SOTTR_VK_DRIVER", vkMode);
+            // A stale "custom:<deleted>" is not a native mode; it means Auto
+            // (the launcher label already reads Auto for it).
+            nativeSetenv("SOTTR_VK_DRIVER", vkMode.startsWith("custom:") ? "auto" : vkMode);
         } else {
             VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, prefs);
             if (cd != null) {
+                customDir = cd.dirPath;
                 nativeSetenv("SOTTR_VK_DRIVER", "custom");
                 nativeSetenv("SOTTR_VK_DRIVER_DIR", cd.dirPath);
                 nativeSetenv("SOTTR_VK_DRIVER_LIB", cd.libName);
                 nativeSetenv("SOTTR_VK_DRIVER_NAME", cd.name);
             } else {
-                nativeSetenv("SOTTR_VK_DRIVER", prefs.getString(VulkanDriverManager.PREF_DRIVER_MODE, "auto"));
+                String saved = prefs.getString(VulkanDriverManager.PREF_DRIVER_MODE, "auto");
+                nativeSetenv("SOTTR_VK_DRIVER", saved.startsWith("custom:") ? "auto" : saved);
             }
+        }
+        /* dual-dxvk-v1: modern backend only. 3.2.1 has no
+         * DXVK_STATE_CACHE_PATH; its shader cache is DXVK_SHADER_CACHE_PATH,
+         * pointed at a versioned per-import namespace under user/dxvk_cache/
+         * (already counted and wiped by Clear Cache), so the 1.9 state /
+         * pipeline caches are never read or poisoned and a System launch
+         * still finds them untouched. First modern launch therefore
+         * recompiles shaders/pipelines. The 1.9 branch sets nothing here:
+         * native keeps DXVK_STATE_CACHE_PATH at the user dir and Mesa keeps
+         * the cache dir above, exactly as released. */
+        if (useModernDxvk()) {
+            String userExtra = in != null ? in.getStringExtra("user_dir") : null;
+            File user = userExtra != null ? new File(userExtra) : Launcher.userDir(this);
+            File dxvkCache = new File(new File(new File(user, "dxvk_cache"),
+                    modernCacheKey(customDir)), "dxvk321");
+            dxvkCache.mkdirs();
+            nativeSetenv("DXVK_SHADER_CACHE_PATH", dxvkCache.getAbsolutePath());
+            Log.i("SOTTRRecomp", "[driver] dual-dxvk-v1 backend=dxvk-3.2.1 shader-cache="
+                    + dxvkCache.getAbsolutePath());
         }
 
         /* Internal render resolution scaling (preserving exact device aspect ratio) */

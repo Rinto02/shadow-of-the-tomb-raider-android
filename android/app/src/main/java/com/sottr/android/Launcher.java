@@ -520,7 +520,7 @@ public class Launcher extends Activity {
         sb.append("=== Shadow of the Tomb Raider Android Diagnostic Header ===\n");
         sb.append("App: v").append(BuildConfig.VERSION_NAME)
           .append(" (code ").append(BuildConfig.VERSION_CODE)
-          .append(", on-device AOT aot=on-device-v3 aot-harvest-v2 aot-compile-v3 sottrjit-v7 sync-transition-v1 code-l1=8192 com-cache=512 hud=5ms registry=loaded sottr-eclipse-launcher-v1 pad-nav=1 touch-back=1)").append(")\n");
+          .append(", on-device AOT aot=on-device-v3 aot-harvest-v2 aot-compile-v3 sottrjit-v7 sync-transition-v1 code-l1=8192 com-cache=512 hud=5ms registry=loaded sottr-eclipse-launcher-v1 pad-nav=1 touch-back=1 dual-dxvk-v1)").append(")\n");
         sb.append("Device: ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL)
           .append(" (Android ").append(Build.VERSION.RELEASE).append(" / API ").append(Build.VERSION.SDK_INT);
         if (Build.VERSION.SDK_INT >= 31 && Build.SOC_MODEL != null && !Build.SOC_MODEL.isEmpty()) {
@@ -535,6 +535,15 @@ public class Launcher extends Activity {
           .append(" pad_popup=").append(p.getBoolean(PREF_PAD_POPUP, true))
           .append(" zerofg=").append(p.getInt(PREF_ZEROFG, 0)).append('\n');
         VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, p);
+        // dual-dxvk-v1: the backend the CURRENT selection would load (an
+        // imported custom driver is the only 3.2.1 route). The backend a
+        // given launch actually loaded is the "[driver] dual-dxvk-v1
+        // backend=" line in that launch's log, in case the driver was
+        // changed after playing.
+        sb.append("DXVK Backend (selected): dual-dxvk-v1 backend=")
+          .append(cd != null ? "dxvk-3.2.1 (libmain, imported custom driver)"
+                             : "dxvk-native-1.9 (libmain19, System/Auto/bundled Turnip)")
+          .append('\n');
         if (cd != null) {
             sb.append("Custom Vulkan Driver: ").append(cd.name).append(" (").append(cd.dirPath).append('/').append(cd.libName).append(")\n");
         }
@@ -1867,6 +1876,10 @@ public class Launcher extends Activity {
         i.putExtra(PREF_TOUCH_LAYOUT, touchLayout(p));
         i.putExtra("pad_popup", p.getBoolean(PREF_PAD_POPUP, true));
         i.putExtra("hud_on", p.getBoolean(PREF_HUD, true));
+        // dual-dxvk-v1: exactly "custom" here is what selects the DXVK
+        // 3.2.1 library in SottrActivity, and only a resolved import gets
+        // it. A stale "custom:<deleted>" pref is normalised to Auto (what
+        // the driver row already shows) instead of reaching native code.
         VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, p);
         if (cd != null) {
             i.putExtra("vk_driver", "custom");
@@ -1874,7 +1887,12 @@ public class Launcher extends Activity {
             i.putExtra("vk_lib", cd.libName);
             i.putExtra("vk_name", cd.name);
         } else {
-            i.putExtra("vk_driver", p.getString(VulkanDriverManager.PREF_DRIVER_MODE, "auto"));
+            String mode = p.getString(VulkanDriverManager.PREF_DRIVER_MODE, "auto");
+            if (mode.startsWith("custom:")) {
+                mode = "auto";
+                p.edit().putString(VulkanDriverManager.PREF_DRIVER_MODE, mode).apply();
+            }
+            i.putExtra("vk_driver", mode);
         }
         startActivity(i);
     }
