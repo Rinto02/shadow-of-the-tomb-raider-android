@@ -23,12 +23,12 @@ Eine native Android-ARM64-Portierung von **Shadow of the Tomb Raider** (PC-Steam
 - **Frame Generation:** ZeroFG (Aus / x2 / x3 / x4, standardmäßig aus, hy300leosquizz-ctrl, Apache-2.0) in v1.0.2 auf dem Gerät verifiziert (Log `sottr-log-20261213-153015`: `ZeroFG ready 960x448 format 37 x2`, 1201 generiert bei 3694 Presents, 0 übersprungen; 30-FPS-Cap empfohlen, HUD-FPS zählt nur echte Frames). Im AOT-Build noch nicht erneut verifiziert
 - **Performance-/Grafik-Schalter:** 5 Performance- + 12 Grafik-Kompressions-Schalter einzeln; Standard 540p + 30-FPS-Cap. Logger aus (nur Fehler)
 
-### Neu in v1.1.0, Gerätetest der finalen APK noch ausstehend
+### Neu in v1.1.0
 
 - **Eclipse-Launcher:** Dschungel-/Gold-Eclipse-Design mit dem freigegebenen Titelbild (nie neu gesetzt), eine gebündelte Schrift überall, Start / Grafik / Steuerung / Optionen / Beenden und **Gamepad-Navigation im Launcher** (D-Pad/Stick, A bestätigen, B zurück, links/rechts Werte ändern, LB/RB Bildschirme wechseln)
 - **Native dynamische Touch-Steuerung** (Standard, für Spieler ohne Gamepad): Zustände NAV / GAME / AIM / WEAPON, die nur zeigen, was zum Moment passt — Bogen-Cluster um den Kamera-Stick, Waffen-Chip/-Leiste, echt gehaltenes HERBS-Rad (HEAL/ENDURANCE/FOCUS/PERCEPTION), voller Editor mit Tabs. **Classic Layout A bleibt erhalten.** Touch bleibt an und versteckt sich nur bei einem echten externen Gamepad
 - **Rumble nur für schwere Aktionen** (`sottr-rumble-v1`): XInput- + Windows.Gaming.Input-Motoren auf den Handy-Vibrator, schwache Effekte unter Schwelle 128 werden komplett ignoriert. Welche Werte das Spiel selbst sendet, ist unbewiesen, bis ein Geräte-Log sie zeigt
-- **Noch nicht bewiesen:** Gefühl von Launcher/Native-Touch/Gamepad-Nav und Rumble in der finalen v1.1.0-APK, Touch-Verstecken bei echtem Gamepad, ZeroFG-Generierung im AOT-Build, andere Handys und andere Spielversionen/Store-Builds (derselbe Steam-Build ist am sichersten). Ein späterer AOT-Miss ist noch möglich; falls er passiert, Log aus Download exportieren und melden. v1.1.0 wird erst als Release veröffentlicht, wenn der Gerätetest besteht
+- **Noch nicht bewiesen:** Gefühl von Launcher/Native-Touch/Gamepad-Nav und Rumble in der finalen v1.1.0-APK, Touch-Verstecken bei echtem Gamepad, ZeroFG-Generierung im AOT-Build, andere Handys und andere Spielversionen/Store-Builds (derselbe Steam-Build ist am sichersten). Ein späterer AOT-Miss ist noch möglich; falls er passiert, Log aus Download exportieren und melden.
 
 Historischer Hinweis: v1.0.3 und früher waren wirklich Lazy-JIT-Builds; alte Changelog-/Status-Einträge, die das sagen, sind historisch, nicht aktuell.
 

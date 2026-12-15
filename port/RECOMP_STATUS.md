@@ -1,6 +1,6 @@
 # Shadow of the Tomb Raider Android — Port Status & Verification Ledger
 
-Last updated: **2026-12-15** (v1.1.0, on-device precompiled AOT only; not published yet — final-APK device test first). This ledger records only what has been verified for **this game**. Earlier versions of this file contained status/benchmark data inherited from the upstream runtime this project was forked from (a different game); those claims did not apply here and have been removed.
+Last updated: **2026-12-15** (v1.1.0 released, on-device precompiled AOT only). This ledger records only what has been verified for **this game**. Earlier versions of this file contained status/benchmark data inherited from the upstream runtime this project was forked from (a different game); those claims did not apply here and have been removed.
 
 ## Target
 

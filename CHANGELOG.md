@@ -1,6 +1,6 @@
 # Changelog
 
-## v1.1.0 (2026-12-15) — on-device precompiled AOT only; NOT published yet, device test first
+## v1.1.0 (2026-12-15) — on-device precompiled AOT only
 
 Major changes. **Bring your own game:** the clean APK contains no game files. You need your own legal PC Steam copy (`SOTTR.exe` + `.tiger` files) and import it in the launcher. No game files, AOT cache, or saves are included or shared. First launch precompiles on your phone and takes a while (phone will get warm — keep it plugged in, with free storage and RAM); later launches load from cache. Cold shader/pipeline caches can still make the very first gameplay session load textures slowly; that is first-time only, and this release does not claim a texture/cache fix.
 
