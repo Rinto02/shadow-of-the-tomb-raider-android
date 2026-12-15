@@ -221,31 +221,35 @@ jobs:
           ls -lh out/*.apk out/SHA256SUMS.txt
           cat out/SHA256SUMS.txt
 
-      # dual-dxvk-v2 artifact proof, before anything is uploaded: both
-      # game libraries, the launch-preflight probe and the real DXVK
-      # 3.2.1 shared libraries in the APK, the markers each backend
-      # actually logs, DT_NEEDED wiring (libmain needs DXVK, libmain19
-      # must not, the probe needs neither DXVK nor SDL -- it loads
-      # before both), no versioned DXVK soname, ZeroFG in both
-      # backends, and the host COM-ranges test.
-      # CI green here is build proof only, never device proof.
-      - name: Verify artifact (dual-dxvk-v2 libs, markers, no game files)
+      # dxvk-only-v1 artifact proof, before anything is uploaded: the
+      # ONE game library + the real DXVK 3.2.1 shared libraries in the
+      # APK, libmain19/libvkpreflight ABSENT (a stale dual-era library
+      # or a relabelled dual build fails here), the markers the code
+      # actually logs, DT_NEEDED wiring, no versioned DXVK soname,
+      # ZeroFG, AOT-only, and the host COM-ranges test. Signing is the
+      # existing stable-keystore step above + apksigner verify in
+      # tools/build.sh, unchanged. Every grep below is a literal in the
+      # source (no symbol-visibility guesses: CI #120 died on exactly
+      # that, in the now-removed probe). CI green here is build proof
+      # only, never device proof.
+      - name: Verify artifact (dxvk-only-v1 libs, markers, no game files)
         run: |
           ls -lh out/
           APK="$(ls out/ShadowOfTheTombRaider-Android-AOT-*.apk | head -n1)"
           test -n "$APK" && test -s "$APK"
           unzip -l "$APK" > /tmp/apk-list.txt
           grep -E "lib/arm64-v8a/.*\.so" /tmp/apk-list.txt
-          for l in libmain.so libmain19.so libvkpreflight.so libdxvk_dxgi.so libdxvk_d3d11.so libdxvk_d3d10core.so libSDL3.so; do
+          for l in libmain.so libdxvk_dxgi.so libdxvk_d3d11.so libdxvk_d3d10core.so libSDL3.so; do
             grep -q -F "lib/arm64-v8a/$l" /tmp/apk-list.txt || { echo "::error::missing from APK: $l"; exit 1; }
           done
+          # DXVK-only: no DXVK-Native game library, no launch probe.
+          ! grep -q -F 'libmain19.so' /tmp/apk-list.txt
+          ! grep -q -F 'libvkpreflight.so' /tmp/apk-list.txt
           J=android/app/src/main/jniLibs/arm64-v8a
           strings "$J/libmain.so" > /tmp/libmain.strings
-          strings "$J/libmain19.so" > /tmp/libmain19.strings
           unzip -p "$APK" 'classes*.dex' | strings > /tmp/dex.strings
-          # Modern backend (libmain): SOTTR dxvk-modern-v1 wiring/COM
-          # markers (ROTTR called the COM step v2; the strings below are
-          # the ones in gfx/dxvk_modern + runtime/src/native_call.c) + ZeroFG.
+          # libmain: SOTTR dxvk-modern-v1 wiring/COM markers (the strings
+          # in gfx/dxvk_modern + runtime/src/native_call.c) + ZeroFG.
           grep -m1 -F 'dxvk-modern-v1 DXVK 3.2.1' /tmp/libmain.strings
           grep -m1 -F 'dxvk-modern-v1 DXVK 3.2.1 com-libs=' /tmp/libmain.strings
           grep -m1 -F '[dxvk] com range %s code' /tmp/libmain.strings
@@ -256,46 +260,32 @@ jobs:
           grep -m1 -F 'zerofg-gipa=1 cache=dxvk321' /tmp/libmain.strings
           grep -m1 -F 'ZeroFG x%d requested' /tmp/libmain.strings
           grep -m1 -F 'SOTTR_ZEROFG' /tmp/libmain.strings
-          # Both game libraries: preflight line into runtime.log /
-          # last_diag.txt, borrowed-driver reuse, factory guard.
-          for f in /tmp/libmain.strings /tmp/libmain19.strings; do
-            grep -m1 -F 'SOTTR_DXVK_PREFLIGHT' "$f"
-            grep -m1 -F 'dual-dxvk-v2 driver-open=preflight-reused' "$f"
-            grep -m1 -F 'dual-dxvk-v2 driver-open=adrenotools' "$f"
-            grep -m1 -F 'sottr_vk_preflight_gipa' "$f"
-            grep -m1 -F 'dual-dxvk-v2 FAILED CreateDXGIFactory1' "$f"
-          done
-          # 1.9 backend (libmain19): its own marker + ZeroFG, and none of
-          # the modern wiring strings (a relabelled single backend fails).
-          grep -m1 -F 'dual-dxvk-v2 backend=dxvk-native-1.9' /tmp/libmain19.strings
-          grep -m1 -F 'ZeroFG x%d requested' /tmp/libmain19.strings
-          ! grep -q -F 'libs-wired=' /tmp/libmain19.strings
-          ! grep -q -F 'com-libs=' /tmp/libmain19.strings
-          # Java selection + launch preflight + modern-only shader-cache
-          # namespace. The pass/fallback line itself is built natively
-          # in the probe; the dex owns the skipped and preflight-error
-          # lines, the env/file handover and the diagnostic header.
-          grep -m1 -F 'dual-dxvk-v2' /tmp/dex.strings
-          grep -m1 -F 'dual-dxvk-v2 preflight=skipped backend=dxvk-native-1.9 reason=not-imported-driver' /tmp/dex.strings
-          grep -m1 -F 'dual-dxvk-v2 preflight=fallback backend=dxvk-native-1.9 reason=preflight-error' /tmp/dex.strings
-          grep -m1 -F '[driver] dual-dxvk-v2 backend=dxvk-3.2.1 shader-cache=' /tmp/dex.strings
-          grep -m1 -F 'vkpreflight' /tmp/dex.strings
-          grep -m1 -F 'nativeDxvkPreflight' /tmp/dex.strings
-          grep -m1 -F 'SOTTR_DXVK_PREFLIGHT' /tmp/dex.strings
-          grep -m1 -F 'last_dxvk_preflight.txt' /tmp/dex.strings
-          grep -m1 -F 'backend decided by launch preflight' /tmp/dex.strings
-          grep -m1 -F 'DXVK Preflight (last launch):' /tmp/dex.strings
-          grep -m1 -F 'dxvk321' /tmp/dex.strings
-          # Preflight probe, from the APK itself: its v2 marker and the
-          # borrowed-driver entry vk_driver.cpp dlsyms. It loads before
-          # SDL and before either game library, so it must need neither
-          # DXVK nor SDL.
-          unzip -p "$APK" lib/arm64-v8a/libvkpreflight.so > /tmp/libvkpreflight.so
-          strings /tmp/libvkpreflight.so > /tmp/libvkpreflight.strings
-          grep -m1 -F 'dual-dxvk-v2' /tmp/libvkpreflight.strings
-          readelf --dyn-syms /tmp/libvkpreflight.so | grep -q 'sottr_vk_preflight_gipa'
-          readelf -d /tmp/libvkpreflight.so | grep NEEDED || true
-          ! readelf -d /tmp/libvkpreflight.so | grep -E 'libdxvk_|libSDL'
+          # dxvk-only-v1: actual-driver cache line + namespaces, driver
+          # open, unsupported-driver factory guard, relaxedBarriers left
+          # at the upstream default (no True line can be written).
+          grep -m1 -F '[driver] dxvk-only-v1 backend=dxvk-3.2.1 driver=%s actual=%s shader-cache=%s' /tmp/libmain.strings
+          grep -m1 -F '%s/dxvk_cache/%s/dxvk321' /tmp/libmain.strings
+          grep -m1 -F 'bundled-turnip' /tmp/libmain.strings
+          grep -m1 -F 'custom-%s' /tmp/libmain.strings
+          grep -m1 -F 'dxvk-only-v1 driver-open=adrenotools' /tmp/libmain.strings
+          grep -m1 -F 'dxvk-only-v1 FAILED CreateDXGIFactory1 backend=dxvk-3.2.1' /tmp/libmain.strings
+          grep -m1 -F 'relaxed-barriers=upstream-default' /tmp/libmain.strings
+          ! grep -q -F 'd3d11.relaxedBarriers = True' /tmp/libmain.strings
+          ! grep -q -F 'dual-dxvk' /tmp/libmain.strings
+          ! grep -q -F 'backend=dxvk-native-1.9' /tmp/libmain.strings
+          ! grep -q -F 'vkpreflight' /tmp/libmain.strings
+          # AOT-only, unchanged: the locked-miss fatal in the runtime.
+          grep -m1 -F 'AOT miss: unharvested guest target' /tmp/libmain.strings
+          grep -m1 -F 'no JIT fallback' /tmp/libmain.strings
+          # Java: always libmain, driver mode only, diagnostic header.
+          grep -m1 -F 'dxvk-only-v1' /tmp/dex.strings
+          grep -m1 -F '[driver] dxvk-only-v1 backend=dxvk-3.2.1 driver=' /tmp/dex.strings
+          grep -m1 -F 'no-native-fallback=1' /tmp/dex.strings
+          grep -m1 -F 'DXVK Backend (selected): dxvk-only-v1 backend=dxvk-3.2.1 (libmain, every driver; no DXVK-Native fallback)' /tmp/dex.strings
+          grep -m1 -F 'aot-compile-v3' /tmp/dex.strings
+          ! grep -q -F 'dual-dxvk' /tmp/dex.strings
+          ! grep -q -F 'vkpreflight' /tmp/dex.strings
+          ! grep -q -F 'main19' /tmp/dex.strings
           # Real DXVK 3.2.1 libraries, taken from the APK itself.
           unzip -p "$APK" lib/arm64-v8a/libdxvk_d3d11.so > /tmp/dxvk_d3d11.so
           unzip -p "$APK" lib/arm64-v8a/libdxvk_dxgi.so > /tmp/dxvk_dxgi.so
@@ -311,26 +301,25 @@ jobs:
           grep -m1 -F 'dxvk-modern-v4 float-controls=sz-off-qualcomm driverID=' /tmp/dxvk_d3d11.strings
           grep -m1 -F 'dxvk-modern-v5 present-alpha=forced-1 swapchain-format=' /tmp/dxvk_d3d11.strings
           # dxvk-modern-v6: EXT load-store-op-none alias, in BOTH DXVK
-          # libraries (the preflight passes an EXT-only driver only
-          # because DXVK itself can use it).
+          # libraries (with no probe and no fallback, DXVK itself must
+          # accept an EXT-only driver). CI #120 compiled v6 fine but its
+          # verify died before these greps; they run for real here.
           grep -m1 -F 'dxvk-modern-v6 load-store-op-none choice=' /tmp/dxvk_d3d11.strings
           grep -m1 -F 'dxvk-modern-v6 load-store-op-none choice=' /tmp/dxvk_dxgi.strings
           grep -m1 -F 'SOTTR_DXVK_EXE_PATH' /tmp/dxvk_d3d11.strings
           ! grep -q -F 'cutscene=missing' /tmp/dxvk_d3d11.strings
           ! grep -q -F 'cutscene=missing' /tmp/dxvk_dxgi.strings
-          # Linkage: libmain DT_NEEDEDs both DXVK libraries, libmain19
-          # needs no libdxvk_* at all, and no versioned soname anywhere
-          # (a libdxvk_*.so.0 cannot load from an APK).
+          # Linkage: libmain DT_NEEDEDs both DXVK libraries, and no
+          # versioned soname anywhere (a libdxvk_*.so.0 cannot load
+          # from an APK).
           readelf -d "$J/libmain.so" | grep NEEDED
           readelf -d "$J/libmain.so" | grep -q 'libdxvk_d3d11.so'
           readelf -d "$J/libmain.so" | grep -q 'libdxvk_dxgi.so'
-          readelf -d "$J/libmain19.so" | grep NEEDED
-          ! readelf -d "$J/libmain19.so" | grep -q 'libdxvk_'
           ! readelf -d /tmp/dxvk_d3d11.so | grep -E 'libdxvk_[a-z0-9]*\.so\.'
           ! readelf -d /tmp/dxvk_dxgi.so | grep -E 'libdxvk_[a-z0-9]*\.so\.'
           cc -std=c11 -Wall -Wextra -Werror tests/test_native_ranges.c -o /tmp/test_native_ranges && /tmp/test_native_ranges
           ! grep -Eiq '\.(exe|tiger)$' /tmp/apk-list.txt
-          echo "dual-dxvk-v2 artifact verify PASS (build proof only, device-unproven)"
+          echo "dxvk-only-v1 artifact verify PASS (build proof only, device-unproven)"
 
       # ---- Save caches even if the build failed (if: always()) ----
       # Per-run unique keys: a cache entry is immutable, so reusing the
@@ -348,7 +337,6 @@ jobs:
         if: always()
         run: |
           if [ -f third_party/SDL3-3.2.12/CMakeLists.txt ] \
-             && [ -d third_party/dxvk-native/src ] \
              && [ -f third_party/dxvk-3.2.1/meson.build ] \
              && [ -f third_party/dxvk-3.2.1/subprojects/dxbc-spirv/meson.build ] \
              && [ -f third_party/ZeroFG/CMakeLists.txt ] \
@@ -411,7 +399,7 @@ jobs:
         run: |
           TAG="${{ github.event.inputs.release_tag || 'v1.1.0' }}"
           APK=$(ls out/ShadowOfTheTombRaider-Android-AOT-*.apk | head -n 1)
-          NOTES="**On-device precompiled AOT only** (no Lazy JIT, no JIT during gameplay; zero copyrighted game files). Bring your own legal PC copy: import your **PC Shadow of the Tomb Raider (DirectX 11)** folder or ZIP/ZIP64 pack, and on first launch your phone precompiles your own \`SOTTR.exe\` to ARM64 (Cranelift) and locks the local cache before the game starts. Graphics via DXVK-Native. No game files, AOT cache, or saves are included or shared. See CHANGELOG.md for what changed and what is not yet device-proven. https://github.com/Rinto02/shadow-of-the-tomb-raider-android"
+          NOTES="**On-device precompiled AOT only** (no Lazy JIT, no JIT during gameplay; zero copyrighted game files). Bring your own legal PC copy: import your **PC Shadow of the Tomb Raider (DirectX 11)** folder or ZIP/ZIP64 pack, and on first launch your phone precompiles your own \`SOTTR.exe\` to ARM64 (Cranelift) and locks the local cache before the game starts. Graphics via DXVK 3.2.1 (modern-dxvk test branch, DXVK-only). No game files, AOT cache, or saves are included or shared. See CHANGELOG.md for what changed and what is not yet device-proven. https://github.com/Rinto02/shadow-of-the-tomb-raider-android"
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG already exists — refusing to clobber canonically signed release APK with ephemeral CI key."
             exit 0

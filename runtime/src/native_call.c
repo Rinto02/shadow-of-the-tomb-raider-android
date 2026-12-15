@@ -32,7 +32,7 @@ enum { NK_UNKNOWN = 0, NK_GENERIC, NK_CLEAR_DSV, NK_SET_MINLOD, NK_GET_MINLOD, N
  * dxvk-modern-v2 (adapted from ROTTR; its CI #36 device crash):
  * this used to register ONLY the image containing range_init.
  * That was correct while DXVK 1.9 was statically linked into the
- * game library (still true for libmain19 and the host build);
+ * game library (still true for the Linux host dev build);
  * DXVK 3.2.1 lives in libdxvk_dxgi.so + libdxvk_d3d11.so
  * (DT_NEEDED from libmain, so both are loaded before any libmain
  * code runs), and in ROTTR the first guest COM call --
@@ -44,7 +44,7 @@ enum { NK_UNKNOWN = 0, NK_GENERIC, NK_CLEAR_DSV, NK_SET_MINLOD, NK_GET_MINLOD, N
  *
  * Now every image that can own a guest-visible COM object is
  * registered: the game library itself (host COM shims, and the
- * whole of DXVK in the 1.9/host builds, where the anchors below
+ * whole of DXVK in the host build, where the anchors below
  * resolve into it and nothing else matches), each DXVK library
  * found by its DT_NEEDED anchor symbol, and any other loaded
  * libdxvk_*.so by name (belt and braces if an anchor ever resolves
@@ -112,11 +112,11 @@ static void range_init_once(void)
                       g_ranges[i].name,
                       (unsigned long long)g_ranges[i].code_lo, (unsigned long long)g_ranges[i].code_hi,
                       (unsigned long long)g_ranges[i].img_lo, (unsigned long long)g_ranges[i].img_hi);
-#if defined(SOTTR_DXVK19) || !defined(__ANDROID__)
-    w64_log_error("[dxvk] dual-dxvk-v2 backend=dxvk-native-1.9 com ranges=%d", g_nranges);
+#ifndef __ANDROID__
+    w64_log_error("[dxvk] host dev build backend=dxvk-native-1.9 com ranges=%d", g_nranges);
     (void)dxvk;
 #else
-    w64_log_error("[dxvk] dxvk-modern-v1 DXVK 3.2.1 com-libs=%d/2 ranges=%d zerofg-gipa=1 cache=dxvk321",
+    w64_log_error("[dxvk] dxvk-only-v1 dxvk-modern-v1 DXVK 3.2.1 com-libs=%d/2 ranges=%d zerofg-gipa=1 cache=dxvk321",
                   dxvk, g_nranges);
     if (dxvk < 2)
         w64_log_error("[dxvk] dxvk-modern-v1 FAILED com range registration: %d/2 DXVK libraries found; "
@@ -386,10 +386,6 @@ void hp_dxvk_log(int level, const char *line)
 {
 #ifdef __ANDROID__
     static int min = -1;
-#ifdef SOTTR_DXVK19
-    /* 1.9: unchanged from v1.1.0, errors only by default. */
-    if (min < 0) { const char *e = getenv("HP_DXVK_LOG"); min = e && *e ? atoi(e) : 4; }   /* 2 = info, 3 = warn, 4 = error */
-#else
     /* dxvk-modern-v1: 3.2.1 device compatibility is Logger::info
      * ("Found device:", "  Skipping: <reason>", "Creating device:",
      * driver/feature dump, swapchain properties) and every info site
@@ -397,7 +393,6 @@ void hp_dxvk_log(int level, const char *line)
      * per-shader or per-draw info), so the floor is info while the
      * modern backend is being device-proven. HP_DXVK_LOG overrides. */
     if (min < 0) { const char *e = getenv("HP_DXVK_LOG"); min = e && *e ? atoi(e) : 2; }   /* 2 = info, 3 = warn, 4 = error */
-#endif
     if (level >= min) w64_log_error("[dxvk] %s", line);
 #else
     (void)level; (void)line;

@@ -19,12 +19,12 @@ Building the Android APK fetches and links the following open-source third-party
 ## DXVK Native 1.9.2b
 - **Project**: <https://github.com/Joshua-Ashton/dxvk-native> (upstream <https://github.com/doitsujin/dxvk>)
 - **License**: zlib/libpng License
-- **Usage**: Direct3D 11 & DXGI translation layer over Vulkan (with Android WSI in `gfx/dxvk/`). On the `modern-dxvk` branch (`dual-dxvk-v1`, a test build, not a release) this is the `libmain19.so` backend for System / Auto / bundled Turnip; both DXVK versions are compiled into that APK. See `docs/DXVK_MODERN.md`.
+- **Usage**: Direct3D 11 & DXGI translation layer over Vulkan (with Android WSI in `gfx/dxvk/`). Released `main`/v1.1.0 and the Linux host dev build only: the `modern-dxvk` branch (`dxvk-only-v1`, a test build, not a release) does not fetch, compile or ship it in the Android APK. See `docs/DXVK_MODERN.md`.
 
 ## DXVK 3.2.1 (`modern-dxvk` branch only)
 - **Project**: <https://github.com/doitsujin/dxvk>, pinned v3.2.1 commit `83247ae03db742faee609d31619a86dcdbfe0a3e`, fetched at build time with its pinned submodules, never committed
 - **License**: zlib/libpng License (Copyright (c) 2017 Philip Rebohle, 2019 Joshua Ashton, 2019 Robin Kertels, 2023 Jeffrey Ellison)
-- **Usage**: Direct3D 11, D3D10 and DXGI translation layer over Vulkan, Meson cross-build with this project's Android WSI backend. On the `modern-dxvk` branch this is the `libmain.so` backend, loaded only for a user-imported custom Vulkan driver; it is not in the released v1.1.0 and is not device-verified for this game.
+- **Usage**: Direct3D 11, D3D10 and DXGI translation layer over Vulkan, Meson cross-build with this project's Android WSI backend. On the `modern-dxvk` branch (`dxvk-only-v1`) this is the only Android backend, `libmain.so` for every Vulkan driver with no DXVK-Native fallback; it is not in the released v1.1.0 and this build is not device-verified yet.
 
 ## dxbc-spirv (DXVK submodule, `modern-dxvk` branch only)
 - **License**: MIT License (Copyright (c) 2025 Philip Rebohle)

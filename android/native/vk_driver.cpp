@@ -27,9 +27,39 @@ extern "C" void w64_log_error(const char* fmt, ...);   // runtime/src/core.c, al
 
 static char g_vk_summary[256] = "Vulkan driver: System (default)";
 static char g_vk_gpu[128] = "unknown";
+/* dxvk-only-v1: the ACTUAL driver that will serve DXVK 3.2.1, for the
+ * per-driver shader cache (android_main.c). "system" until a custom or
+ * bundled driver passes the adapter probe and is really installed, so
+ * Auto, a missing bundled Turnip and every System-driver fallback all
+ * cache under the driver that actually ran -- never the one selected. */
+static char g_vk_driver_key[160] = "system";
 
 extern "C" const char* sottrGetVulkanDriverSummary(void) { return g_vk_summary; }
 extern "C" const char* sottrGetDetectedGpu(void) { return g_vk_gpu; }
+extern "C" const char* sottrGetVulkanDriverKey(void) { return g_vk_driver_key; }
+
+/* custom-<import id>: an import lives in filesDir/drivers/drv_<time>/,
+ * so its directory name is already a stable, unique per-import id
+ * (re-importing gets a fresh cache). Sanitised to a path component;
+ * the same key the dual-era Java code produced for a normal import, so
+ * an existing custom dxvk321 cache is found, not orphaned. */
+static void setCustomDriverKey(const char* dir) {
+    std::string d = dir ? dir : "";
+    while (!d.empty() && d.back() == '/') d.pop_back();
+    auto slash = d.rfind('/');
+    std::string base = slash == std::string::npos ? d : d.substr(slash + 1);
+    for (char& c : base)
+        if (!std::isalnum(static_cast<unsigned char>(c)) && c != '.' && c != '_' && c != '-')
+            c = '_';
+    if (base.empty() || base == "." || base == "..") {
+        unsigned h = 2166136261u;
+        for (char c : d) h = (h ^ static_cast<unsigned char>(c)) * 16777619u;
+        char hex[16];
+        std::snprintf(hex, sizeof hex, "%x", h);
+        base = hex;
+    }
+    std::snprintf(g_vk_driver_key, sizeof g_vk_driver_key, "custom-%s", base.c_str());
+}
 
 static void setSummary(const char* fmt, const char* a, const char* b = "", const char* c = "") {
     std::snprintf(g_vk_summary, sizeof(g_vk_summary), fmt, a ? a : "", b ? b : "", c ? c : "");
@@ -139,13 +169,10 @@ static bool isTurnipAutoGpu(const std::string& raw, uint32_t vendorId, uint32_t 
 
 extern "C" void sottrLoadCustomVulkanDriver(const char* tempDir) {
 #ifdef SOTTR_ADRENOTOOLS
-    // dual-dxvk-v2: the custom-driver env is read FIRST. A custom launch
-    // must not query the System Vulkan driver at all -- the imported
-    // driver was already opened by the Java launch preflight
-    // (libvkpreflight.so), and creating a System instance in between is
-    // exactly the kind of second-driver-in-one-process state the
-    // preflight singleton exists to avoid. GPU name for a custom launch
-    // is kgsl only; System/Auto/bundled keep the old two-stage query
+    // The custom-driver env is read FIRST: a custom launch does not
+    // query the System Vulkan driver at all (kgsl GPU name only), so
+    // no second driver is touched in this process before the imported
+    // one opens. System/Auto/bundled keep the old two-stage query
     // (vendor id + API version decide Auto-Turnip there).
     const char* extDir = std::getenv("SOTTR_VK_DRIVER_DIR");
     const char* extLib = std::getenv("SOTTR_VK_DRIVER_LIB");
@@ -198,55 +225,14 @@ extern "C" void sottrLoadCustomVulkanDriver(const char* tempDir) {
 
     if (!drvDir.empty() && drvDir.back() != '/') drvDir += '/';
 
-    if (isCustom) {
-        // dual-dxvk-v2: reuse the driver the launch preflight already
-        // opened, whichever backend it chose -- never open an imported
-        // driver twice in one process. The dir/lib handed over are the
-        // env strings verbatim (no trailing slash added), exactly what
-        // Java preflighted. The handle and the borrowed
-        // vkGetInstanceProcAddr belong to libvkpreflight.so: never
-        // dlclose either. No borrowed entry (preflight library or
-        // symbol missing, or it has no open driver for this dir/lib)
-        // falls through to the old adrenotools path below, loudly.
-        std::string preflightPath = hooks + "libvkpreflight.so";
-        void* pf = dlopen(preflightPath.c_str(), RTLD_NOW | RTLD_LOCAL);
-        using PreflightGipa = void* (*)(const char*, const char*);
-        auto preflightGipa = pf ? reinterpret_cast<PreflightGipa>(
-                dlsym(pf, "sottr_vk_preflight_gipa")) : nullptr;
-        void* fn = preflightGipa ? preflightGipa(extDir, extLib) : nullptr;
-        if (fn) {
-            w64_log_error("[driver] dual-dxvk-v2 driver-open=preflight-reused driver=%s/%s",
-                          extDir, extLib);
-            std::string devName;
-            if (probeVulkanDriverHasAdapter(fn, &devName)) {
-                dxvkAndroidSetInstanceProcAddr(fn);
-                std::string full = drvDir + drvLib;
-                setSummary("Vulkan driver: Custom '%s' (%s, gpu='%s')",
-                    (extName && *extName) ? extName : drvLib.c_str(),
-                    full.c_str(), detectedGpu.c_str());
-            } else {
-                // The driver is open but has no adapter now: do NOT
-                // reopen it through adrenotools, that is the double
-                // open this path exists to prevent.
-                w64_log_error("[driver] dual-dxvk-v2 driver-open=preflight-reused FAILED adapter probe for %s/%s; System fallback, driver not reopened",
-                              extDir, extLib);
-                setSummary("Vulkan driver: System fallback (0 adapters for %s, gpu='%s')", drvLib.c_str(), detectedGpu.c_str());
-            }
-            return;
-        }
-        w64_log_error("[driver] dual-dxvk-v2 driver-open=adrenotools reason=no-preflight-gipa lib=%d symbol=%d driver=%s/%s",
-                      pf != nullptr, preflightGipa != nullptr, extDir, extLib);
-    }
-
     void* h = adrenotools_open_libvulkan(RTLD_NOW, ADRENOTOOLS_DRIVER_CUSTOM,
         tempDir && *tempDir ? tempDir : nullptr, hooks.c_str(), drvDir.c_str(), drvLib.c_str(), nullptr, nullptr);
-    if (!isCustom)
-        w64_log_error("[driver] dual-dxvk-v2 driver-open=adrenotools driver=%s%s opened=%d",
-                      drvDir.c_str(), drvLib.c_str(), h != nullptr);
+    w64_log_error("[driver] dxvk-only-v1 driver-open=adrenotools driver=%s%s opened=%d",
+                  drvDir.c_str(), drvLib.c_str(), h != nullptr);
     if (!h && isCustom) {
         std::string fullPath = drvDir + drvLib;
         h = dlopen(fullPath.c_str(), RTLD_NOW | RTLD_LOCAL);
-        w64_log_error("[driver] dual-dxvk-v2 driver-open=adrenotools-failed-direct-dlopen driver=%s opened=%d",
+        w64_log_error("[driver] dxvk-only-v1 driver-open=adrenotools-failed-direct-dlopen driver=%s opened=%d",
                       fullPath.c_str(), h != nullptr);
     }
     if (h) {
@@ -262,6 +248,8 @@ extern "C" void sottrLoadCustomVulkanDriver(const char* tempDir) {
                 return;
             }
             dxvkAndroidSetInstanceProcAddr(fn);
+            if (isCustom) setCustomDriverKey(extDir);
+            else std::snprintf(g_vk_driver_key, sizeof g_vk_driver_key, "bundled-turnip");
             if (isCustom) {
                 std::string full = drvDir + drvLib;
                 setSummary("Vulkan driver: Custom '%s' (%s, gpu='%s')",

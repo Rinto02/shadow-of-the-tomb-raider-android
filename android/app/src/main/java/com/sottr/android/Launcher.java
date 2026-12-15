@@ -520,7 +520,7 @@ public class Launcher extends Activity {
         sb.append("=== Shadow of the Tomb Raider Android Diagnostic Header ===\n");
         sb.append("App: v").append(BuildConfig.VERSION_NAME)
           .append(" (code ").append(BuildConfig.VERSION_CODE)
-          .append(", on-device AOT aot=on-device-v3 aot-harvest-v2 aot-compile-v3 sottrjit-v7 sync-transition-v1 code-l1=8192 com-cache=512 hud=5ms registry=loaded sottr-eclipse-launcher-v1 pad-nav=1 touch-back=1 dual-dxvk-v2)").append(")\n");
+          .append(", on-device AOT aot=on-device-v3 aot-harvest-v2 aot-compile-v3 sottrjit-v7 sync-transition-v1 code-l1=8192 com-cache=512 hud=5ms registry=loaded sottr-eclipse-launcher-v1 pad-nav=1 touch-back=1 dxvk-only-v1)").append(")\n");
         sb.append("Device: ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL)
           .append(" (Android ").append(Build.VERSION.RELEASE).append(" / API ").append(Build.VERSION.SDK_INT);
         if (Build.VERSION.SDK_INT >= 31 && Build.SOC_MODEL != null && !Build.SOC_MODEL.isEmpty()) {
@@ -535,40 +535,15 @@ public class Launcher extends Activity {
           .append(" pad_popup=").append(p.getBoolean(PREF_PAD_POPUP, true))
           .append(" zerofg=").append(p.getInt(PREF_ZEROFG, 0)).append('\n');
         VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, p);
-        // dual-dxvk-v2: an imported custom driver no longer means
-        // 3.2.1 unconditionally -- the launch preflight decides, and a
-        // rejected driver still loads, on 1.9. So the selected line
-        // says only that, and the last launch's actual preflight line
-        // (user/last_dxvk_preflight.txt, rewritten every launch) is
-        // shown under it, labelled stale when it was recorded for a
-        // different driver than the current selection.
-        sb.append("DXVK Backend (selected): dual-dxvk-v2 ")
-          .append(cd != null ? "backend decided by launch preflight (imported custom driver: DXVK 3.2.1 libmain if compatible, else DXVK-Native 1.9 libmain19 with the same driver)"
-                             : "backend=dxvk-native-1.9 (libmain19, System/Auto/bundled Turnip)")
-          .append('\n');
+        // dxvk-only-v1: one backend for every driver, so the selected
+        // line is unconditional. What actually loaded last launch
+        // (driver mode, actual driver, shader-cache path) is in
+        // last_diag.txt, appended below -- no probe file to go stale.
+        sb.append("DXVK Backend (selected): dxvk-only-v1 backend=dxvk-3.2.1 (libmain, every driver; no DXVK-Native fallback)
+");
         if (cd != null) {
-            sb.append("Custom Vulkan Driver: ").append(cd.name).append(" (").append(cd.dirPath).append('/').append(cd.libName).append(")\n");
-        }
-        String preflightFile = readSmallFile(new File(userDir(this), "last_dxvk_preflight.txt"));
-        if (preflightFile.isEmpty()) {
-            sb.append("DXVK Preflight (last launch): (none recorded)\n");
-        } else {
-            String recordedDir = "-", recordedLib = "-", preflightLine = "";
-            for (String l : preflightFile.split("\n")) {
-                if (l.startsWith("driver-dir=")) recordedDir = l.substring("driver-dir=".length());
-                else if (l.startsWith("driver-lib=")) recordedLib = l.substring("driver-lib=".length());
-                else if (!l.isEmpty()) preflightLine = l;
-            }
-            sb.append("DXVK Preflight (last launch): ")
-              .append(preflightLine.isEmpty() ? "(unreadable)" : preflightLine);
-            String currentDir = cd != null ? cd.dirPath : "-";
-            String currentLib = cd != null ? cd.libName : "-";
-            if (!recordedDir.equals(currentDir) || !recordedLib.equals(currentLib)) {
-                sb.append(" [stale: recorded for driver-dir=").append(recordedDir)
-                  .append(" driver-lib=").append(recordedLib)
-                  .append(", not the current selection]");
-            }
-            sb.append('\n');
+            sb.append("Custom Vulkan Driver: ").append(cd.name).append(" (").append(cd.dirPath).append('/').append(cd.libName).append(")
+");
         }
         String lastDiag = readSmallFile(new File(userDir(this), "last_diag.txt"));
         if (!lastDiag.isEmpty()) {
@@ -1899,12 +1874,11 @@ public class Launcher extends Activity {
         i.putExtra(PREF_TOUCH_LAYOUT, touchLayout(p));
         i.putExtra("pad_popup", p.getBoolean(PREF_PAD_POPUP, true));
         i.putExtra("hud_on", p.getBoolean(PREF_HUD, true));
-        // dual-dxvk-v2: exactly "custom" here (with dir/lib) is the only
-        // thing SottrActivity preflights for the DXVK 3.2.1 library, and
-        // only a resolved import gets it; the preflight may still put
-        // that same driver on 1.9. A stale "custom:<deleted>" pref is
-        // normalised to Auto (what the driver row already shows) instead
-        // of reaching native code.
+        // dxvk-only-v1: exactly "custom" here (with dir/lib) only for a
+        // resolved import; this chooses the Vulkan driver only, the
+        // backend is DXVK 3.2.1 either way. A stale "custom:<deleted>"
+        // pref is normalised to Auto (what the driver row already
+        // shows) instead of reaching native code.
         VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, p);
         if (cd != null) {
             i.putExtra("vk_driver", "custom");

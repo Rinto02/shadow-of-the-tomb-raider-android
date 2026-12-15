@@ -611,11 +611,11 @@ extern "C" int32_t hp_native_desc_call(int kind, void* self, uint64_t fn, void* 
 
 extern "C" int32_t hp_d3d11_create_device(void* adapter, uint32_t driver, uint32_t flags, const void* levels,
                                           uint32_t nlevels, uint32_t sdk, void** device, void* level, void** context) {
-#if defined(SOTTR_DXVK19) || !defined(__ANDROID__)
+#ifndef __ANDROID__
     if (!getenv("DXVK_STATE_CACHE_PATH") && w64_userdir[0]) setenv("DXVK_STATE_CACHE_PATH", w64_userdir, 0);
 #else
-    // 3.2.1 has no DXVK_STATE_CACHE_PATH; Java normally sets the
-    // versioned per-import dxvk321 namespace, this is only a fallback.
+    // 3.2.1 has no DXVK_STATE_CACHE_PATH; android_main.c normally sets
+    // the actual driver's dxvk321 namespace, this is only a fallback.
     if (!getenv("DXVK_SHADER_CACHE_PATH") && w64_userdir[0]) setenv("DXVK_SHADER_CACHE_PATH", w64_userdir, 0);
 #endif
 #ifndef __ANDROID__
@@ -633,18 +633,18 @@ extern "C" int32_t hp_d3d11_create_device(void* adapter, uint32_t driver, uint32
         static int once;
         if (!once) {
             once = 1;
-#if defined(SOTTR_DXVK19) || !defined(__ANDROID__)
-            w64_log_error("[dxvk] dual-dxvk-v2 backend=dxvk-native-1.9 state-cache-path=%s",
+#ifndef __ANDROID__
+            w64_log_error("[dxvk] host dev build backend=dxvk-native-1.9 state-cache-path=%s",
                           getenv("DXVK_STATE_CACHE_PATH") ? getenv("DXVK_STATE_CACHE_PATH") : "(unset)");
 #else
-            w64_log_error("[dxvk] dxvk-modern-v1 DXVK 3.2.1 backend=dxvk-3.2.1 zerofg-gipa=1 shader-cache-path=%s DXVK_LOG_LEVEL=%s",
+            w64_log_error("[dxvk] dxvk-only-v1 dxvk-modern-v1 DXVK 3.2.1 backend=dxvk-3.2.1 zerofg-gipa=1 shader-cache-path=%s DXVK_LOG_LEVEL=%s",
                           getenv("DXVK_SHADER_CACHE_PATH") ? getenv("DXVK_SHADER_CACHE_PATH") : "(unset)",
                           getenv("DXVK_LOG_LEVEL") ? getenv("DXVK_LOG_LEVEL") : "(unset)");
 #endif
         }
     }
     flags &= ~uint32_t(D3D11_CREATE_DEVICE_DEBUG);
-#if defined(__ANDROID__) && !defined(SOTTR_DXVK19)
+#ifdef __ANDROID__
     {   // dxvk-modern-v3 (ROTTR): exact guest arguments, sparse
         // (device creation only). ROTTR's failing CI #37 call was
         // the no-output feature-level probe DXVK answers S_FALSE
@@ -689,17 +689,29 @@ extern "C" int32_t hp_dxgi_create_factory(uint32_t flags, const void* riid, void
     if (!g_dxgi_factory) {
         HRESULT hr = CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&g_dxgi_factory));
         w64_log("[dxgi] CreateDXGIFactory(flags %#x) -> %#x %p", flags, unsigned(hr), g_dxgi_factory);
-        // dual-dxvk-v2 factory guard: CI #119 crashed here -- DXVK
-        // 3.2.1 skipped the only device (missing
-        // VK_KHR_load_store_op_none) and factory creation came back
-        // with no factory to QueryInterface on. The launch preflight
-        // should keep such a driver off 3.2.1 entirely, but a failed
-        // or empty factory must still be a loud E_FAIL to the guest,
-        // never a null dereference. S_FALSE with a factory is success
-        // and passes, as before.
+        // Factory guard: CI #119 crashed here -- DXVK 3.2.1 skipped
+        // the only device (missing VK_KHR_load_store_op_none) and
+        // factory creation came back with no factory to
+        // QueryInterface on. dxvk-only-v1 has no fallback backend and
+        // no launch probe, so this IS the unsupported-driver path:
+        // DXVK's info log above says why the device was skipped
+        // (dxvk-modern-v6 accepts the EXT load-store alias and retries
+        // the singleton, so a merely-EXT driver should not get here),
+        // and a failed or empty factory is a loud E_FAIL to the guest,
+        // never a null dereference and never a silent exit. Residual:
+        // the game may exit on that E_FAIL, and a driver that crashes
+        // inside its own enumeration still crashes. S_FALSE with a
+        // factory is success and passes, as before.
         if (FAILED(hr) || !g_dxgi_factory) {
-            w64_log_error("[dxgi] dual-dxvk-v2 FAILED CreateDXGIFactory1 hr=%#x factory=%p flags=%#x; returning E_FAIL, no adapters is not a crash",
+#ifdef __ANDROID__
+            w64_log_error("[dxgi] dxvk-only-v1 FAILED CreateDXGIFactory1 backend=dxvk-3.2.1 driver=%s actual=%s hr=%#x factory=%p flags=%#x; returning E_FAIL, no DXVK-Native fallback, no adapters is not a crash (see DXVK Skipping line above; game may exit on E_FAIL)",
+                          getenv("SOTTR_VK_DRIVER") ? getenv("SOTTR_VK_DRIVER") : "(unset)",
+                          getenv("SOTTR_VK_DRIVER_ACTUAL") ? getenv("SOTTR_VK_DRIVER_ACTUAL") : "(unset)",
                           unsigned(hr), g_dxgi_factory, flags);
+#else
+            w64_log_error("[dxgi] FAILED CreateDXGIFactory1 hr=%#x factory=%p flags=%#x; returning E_FAIL",
+                          unsigned(hr), g_dxgi_factory, flags);
+#endif
             g_dxgi_factory = nullptr;
             *out = nullptr;
             return E_FAIL;

@@ -27,7 +27,7 @@
 # Deliberately NOT ported from the SOTTR 1.9 patch set
 # (gfx/dxvk/prepare.py): the GPU profiler, TBDR render-pass
 # patches and async pipeline compile (3.2.1 has upstream compiler
-# workers); libmain19 keeps all of them. ZeroFG is NOT in here:
+# workers). ZeroFG is NOT in here:
 # libmain registers its vkGetInstanceProcAddr wrapper through the
 # loader hook below (zerofg-gipa=1), exactly as 1.9 routes through
 # sottr_zerofg_gipa().
@@ -558,4 +558,4 @@ strings "$DEST/libdxvk_d3d11.so" | grep -q "dxvk-modern-v4 float-controls=sz-off
 strings "$DEST/libdxvk_d3d11.so" | grep -q "dxvk-modern-v5 present-alpha=forced-1 swapchain-format="
 strings "$DEST/libdxvk_d3d11.so" | grep -q "zerofg-gipa=1"
 ls -lh "$DEST"
-echo "DXVK 3.2.1 Android ARM64 build OK (dual-dxvk-v1 modern backend, dxvk-modern-v1/v3/v4/v5/v6 in these libraries; COM ranges live in libmain)"
+echo "DXVK 3.2.1 Android ARM64 build OK (dxvk-only-v1, the only Android backend, dxvk-modern-v1/v3/v4/v5/v6 in these libraries; COM ranges live in libmain)"

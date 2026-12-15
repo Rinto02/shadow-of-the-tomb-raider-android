@@ -1,9 +1,9 @@
 #!/bin/sh
 # Fetch the pinned third-party sources used by the build into third_party/ (never committed):
 #   - DXVK v3.2.1 (zlib, Direct3D 11 -> Vulkan), pinned 83247ae, recursive
-#     (dual-dxvk-v1 modern backend, libmain + libdxvk_*.so)
-#   - dxvk-native (zlib, Direct3D 11 -> Vulkan) at tag native-1.9.2b
-#     (dual-dxvk-v1 System-driver backend, libmain19)
+#     (dxvk-only-v1: the only Android backend, libmain + libdxvk_*.so;
+#     DXVK-Native 1.9 is NOT fetched here -- the Linux host dev build
+#     fetches its own copy in tools/build_dxvk.sh)
 #   - SDL 3.2.12 (zlib, Android window/input/gamepad/audio)
 #   - libadrenotools (BSD-2-Clause, custom Vulkan driver loader)
 #   - Mesa Turnip v26.0.0-R8 GMEM (MIT, Adreno 6xx/7xx Vulkan driver)
@@ -31,12 +31,6 @@ if [ ! -d dxvk-3.2.1/.git ] || [ "$(git -C dxvk-3.2.1 rev-parse HEAD 2>/dev/null
 fi
 [ "$(git -C dxvk-3.2.1 rev-parse HEAD)" = "$DXVK_COMMIT" ] || { echo "DXVK pin mismatch" >&2; exit 1; }
 echo "DXVK $DXVK_TAG $DXVK_COMMIT"
-
-# DXVK native 1.9.2b for libmain19 (System driver backend), as before.
-if [ ! -d dxvk-native/.git ]; then
-  git clone -q --depth 1 --branch native-1.9.2b https://github.com/Joshua-Ashton/dxvk-native.git dxvk-native
-  echo "dxvk-native native-1.9.2b"
-fi
 
 [ -d SDL3-3.2.12 ] || {
   get https://github.com/libsdl-org/SDL/releases/download/release-3.2.12/SDL3-3.2.12.tar.gz dl/SDL3-3.2.12.tar.gz

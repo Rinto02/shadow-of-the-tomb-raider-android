@@ -1,206 +1,156 @@
-# Dual DXVK: 1.9 for System, 3.2.1 for compatible imported drivers (`dual-dxvk-v2`)
+# DXVK only: 3.2.1 for every driver (`dxvk-only-v1`)
 
 Branch `modern-dxvk`, a **branch test build, not a release**. The
 released v1.1.0 on `main` is DXVK-Native 1.9.2b for every driver, and
-nothing here changes that until device tests say it should. CI green
-is not device proof, and `dual-dxvk-v2` itself has never run on a
-phone yet: the device evidence below is the earlier `dual-dxvk-v1`
-CI #119 build that v2 answers.
+nothing here changes that. CI green is not device proof, and
+`dxvk-only-v1` itself has never run on a phone yet.
 
-## Why two backends, and what the evidence actually is
+**User correction (2026-12-15), superseding the dual design:** "no fall
+back to dxvk native" / "Only dxvk". This branch therefore builds
+**only** modern DXVK 3.2.1 (pinned
+`83247ae03db742faee609d31619a86dcdbfe0a3e`): one game library,
+`libmain.so`, loaded for System / Auto / bundled Turnip / imported
+custom drivers alike. The launcher driver setting chooses the Vulkan
+driver only. There is no DXVK-Native library, no backend selection, no
+launch probe and no experimental System switch in the APK — CI checks
+that `libmain19.so` and `libvkpreflight.so` are absent. The Android
+build does not fetch or compile DXVK 1.9 at all (the ZeroFG presenter
+under `gfx/dxvk/` includes Vulkan + ZeroFG headers only, no 1.9 header
+or symbol, and is compiled straight into `libmain`); only the Linux
+host dev build still fetches its own 1.9 copy.
 
-The original evidence was from the sibling ROTTR PC port. There,
-upstream DXVK 3.2.1 (pinned `83247ae03db742faee609d31619a86dcdbfe0a3e`)
-renders on an imported Turnip 27 driver but shows a black scene on the
-Qualcomm System driver of the same test phone (Adreno 825), after the
-signed-zero float-controls and opaque-present-alpha fixes were both
-device-tested and neither was sufficient. ROTTR therefore ships both
-backends and picks one from the launcher's driver setting; this branch
-adapts that arrangement to SOTTR.
+## What the evidence actually is
 
 **CI #119 (`dual-dxvk-v1`, `943a2d4`) on the SOTTR test phone:**
 
-- **System driver worked** on DXVK-Native 1.9, ZeroFG x2 included.
+- **System driver worked** — but that was DXVK-Native 1.9, ZeroFG x2
+  included. **Modern DXVK on the SOTTR System driver is unproven.**
+  ROTTR evidence stays ROTTR only, and it is a warning: 3.2.1 renders
+  there on an imported Turnip 27 but shows a black scene on the
+  Qualcomm System driver of the same phone, after the signed-zero
+  float-controls and opaque-present-alpha fixes. System here may be
+  black; that is exactly what the first device test settles.
 - **Imported n-plus-turnip-V11 (Mesa 26.3.2) crashed on modern**,
-  twice. Selection alone gave it 3.2.1; DXVK skipped the only device
-  because `VK_KHR_load_store_op_none` was missing, there were no
-  adapters, and factory creation crashed on the null factory.
-- **Another, supported driver worked on modern DXVK, but with a
-  glitch.** Which driver, what FPS and the log are still pending, so
-  the glitch has no diagnosed cause and v2 does not claim to fix it —
-  v2 changes which drivers reach 3.2.1, not how 3.2.1 renders for a
-  driver that already passed.
+  twice: DXVK skipped the only device because
+  `VK_KHR_load_store_op_none` was missing, there were no adapters, and
+  factory creation crashed on the null factory.
+- **Imported Mesa Turnip v27 r2 A8xx renders gameplay on modern**,
+  ZeroFG x2 generating, world mostly normal — but **Lara is
+  purple/magenta**. Cause unproven (below).
 
-That is still a reason to test, not a result. **No FPS promise.** The
-v1.1.0 device sample is GPU-bound (28 FPS, CPU 43%, GPU 97%, battery
-39 °C at 540p/low/60, ZeroFG off), so what modern DXVK can plausibly
-move is shader quality/compile, descriptor and recording cost,
-dynamic rendering on a tile-based GPU and present pacing — it cannot
-repeal the GPU budget, and heat is unresolved either way.
+**CI #120 (`dual-dxvk-v2`, superseded)** built fine, DXVK 3.2.1 +
+`dxvk-modern-v6` included, and failed only at artifact verify (the
+probe's borrowed-driver symbol was not exported). The probe is deleted
+now, so that failure mode is gone; v2 never ran on a phone.
 
-One thing this branch is *not* for: issue #1's lighting glitches. The
-reporter confirmed on v1.1.0 that the System driver glitches are gone
-(the glitchy route was an imported Turnip). System users already have
-a clean picture on 1.9; nobody should be sent to a custom driver to
-fix that report.
+No FPS promise. The v1.1.0 device sample is GPU-bound (28 FPS, CPU
+43%, GPU 97%, battery 39 °C at 540p/low/60, ZeroFG off), so modern
+DXVK cannot repeal the GPU budget, and heat is unresolved either way.
+This branch is also not the issue #1 fix: the reporter confirmed the
+System-driver glitches are gone on v1.1.0.
 
-## Selection and the launch preflight (`dual-dxvk-v2`)
+## Driver selection and unsupported drivers
 
-Two complete game libraries plus a small probe ship in the APK (so the
-APK grows):
-
-| Launcher driver | Library | Backend |
-| --- | --- | --- |
-| System / Auto / bundled Turnip | `libmain19.so` | DXVK-Native 1.9.2b, as released |
-| Imported custom driver, preflight pass | `libmain.so` | DXVK 3.2.1 |
-| Imported custom driver, preflight fallback | `libmain19.so` | DXVK-Native 1.9.2b, **same imported driver** |
-
-Selection alone is what crashed CI #119, so an imported driver is now
-checked before any game library loads. `SottrActivity.useModernDxvk()`
-resolves the custom candidate once (the launcher intent wins and says
-exactly `custom`, with dir/lib, only when
+Candidate/env resolution is unchanged from v1.1.0/CI #119: the launcher
+intent wins and says exactly `custom`, with dir/lib, only when
 `VulkanDriverManager.findSelected()` resolved a real import; without
 an intent extra the saved selection is resolved the same way; a stale
-`custom:<deleted>` pref is normalised to Auto and can never select
-3.2.1), and that same resolved candidate is what the native env names
-later, so the driver that was checked is exactly the driver that
-loads. With no candidate nothing is probed. With one,
-`libvkpreflight.so` opens that driver and checks it against the full
-DXVK 3.2.1 requirements — not just the one extension CI #119 happened
-to hit. Pass loads 3.2.1; fallback loads 1.9 with the imported driver
-kept; any preflight error at all (probe library missing, JNI failure,
-malformed answer) is a loud fallback to 1.9, never 3.2.1 on an
-unchecked driver. The decision is cached, and the game process is
-killed in `onDestroy`, so a changed driver takes effect on the next
-start. Note the rule is still *imported*, not *Turnip*: any imported
-driver, Turnip or not, is preflighted. Bundled Turnip stays on 1.9
-(on the test phone's Adreno 825 it falls back to the System driver
-anyway).
+`custom:<deleted>` pref means Auto. Native code then does what it
+always did — Auto picks bundled Turnip only on the known Adreno cases,
+a custom/bundled driver must pass the adapter probe, and a failed
+probe falls back to the **System driver** (driver fallback, loudly
+logged; there is no backend fallback). A custom launch does not query
+the System driver first.
 
-**EXT alias (`dxvk-modern-v6`).** DXVK 3.2.1 upstream asks for
-`VK_KHR_load_store_op_none`; the branch patches DXVK to also accept
-the `VK_EXT_load_store_op_none` alias, and logs
-`dxvk-modern-v6 load-store-op-none choice=...`. The preflight counts
-either one and says which it saw (`load-store=khr|ext|none`), so a
-driver missing only the KHR name is not rejected for the name — and a
-driver with neither, or missing anything else 3.2.1 needs, falls back
-instead of crashing. Whether n-plus-turnip-V11 has the EXT alias is
-exactly what its v2 preflight line will say; do not predict it.
+An unsupported driver is now DXVK's own loud failure, with no probe in
+front of it:
 
-**One driver open per process.** The probe keeps the imported driver
-it opened; `vk_driver.cpp` borrows its `vkGetInstanceProcAddr`
-(`sottr_vk_preflight_gipa`, never `dlclose`d) and runs the existing
-adapter probe on it, logging `driver-open=preflight-reused`. A custom
-launch also skips the System Vulkan GPU query entirely (kgsl name
-only), so no second driver is touched in between. If no borrowed
-entry exists, the old adrenotools path runs and says so
-(`driver-open=adrenotools`). As a last line, factory creation guards
-a failed or empty `CreateDXGIFactory1` with a loud `E_FAIL` — the
-CI #119 null crash cannot recur even if something upstream of it is
-wrong.
+- **`dxvk-modern-v6`** patches DXVK to accept the
+  `VK_EXT_load_store_op_none` alias when the KHR name is absent
+  (identical semantics; logs `dxvk-modern-v6 load-store-op-none
+  choice=...`) and to retry the singleton after a throwing
+  construction instead of returning null forever.
+- DXVK's info log (temporary, below) says `Found device:` or
+  `Skipping: <reason>` / no adapters in the exported log.
+- The **factory guard** turns a failed/empty `CreateDXGIFactory1`
+  into a loud `E_FAIL` naming backend, selected and actual driver —
+  never the CI #119 null crash, never a silent exit.
 
-Every launch logs one line, in logcat, `runtime.log` and
-`last_diag.txt`: `dual-dxvk-v2 preflight=pass|fallback backend=...
-load-store=khr|ext|none ...`, or
-`preflight=skipped backend=dxvk-native-1.9 reason=not-imported-driver`
-for System/Auto/bundled. It is also written to
-`user/last_dxvk_preflight.txt` with the driver dir/lib, and the
-diagnostic header shows it as `DXVK Preflight (last launch):`,
-labelled stale when it was recorded for a different driver than the
-current selection. The header's selected line no longer claims 3.2.1
-for a custom driver: the backend is decided by the launch preflight.
+Residual, stated plainly: the game may still exit on that `E_FAIL`, and
+a driver that crashes inside its own enumeration still crashes. That
+is the price of DXVK-only; the way out is another driver or v1.1.0.
 
-**Residual probe-fallback limit.** The preflight runs before the
-library choice, which removes the CI #119 case. If a driver that
-passed somehow fails the native adapter probe afterwards, 3.2.1 is
-already loaded and `vk_driver.cpp` falls back to the System driver,
-loudly — the combination that was black in ROTTR. A black scene with
-a custom driver selected must therefore be read against the preflight
-and loaded-driver lines before blaming 3.2.1-on-Turnip, and the way
-out is selecting System explicitly, not reinstalling.
+Every launch logs `[driver] dxvk-only-v1 backend=dxvk-3.2.1
+driver=<mode> actual=<key> shader-cache=<path>` (runtime.log and
+`last_diag.txt`, shown in the diagnostic header).
+
+## Purple Lara: cause unproven
+
+The only research-backed change in `dxvk-only-v1` is **not writing
+`d3d11.relaxedBarriers = True`** in the modern `dxvk.conf`: True was an
+RE2-fork/1.9 carryover, the upstream default is False, upstream warns
+True can cause rendering issues, there is no SOTTR profile asking for
+it, and ROTTR modern runs the default. That removes an unjustified
+correctness risk; it is **NOT a claimed purple fix**. `disableMsaa`,
+GPL and float controls stay as they are; no swizzle hacks, no toggles.
+Test ZeroFG **off**, same scene, first. If purple persists, the next
+step is a diagnostic build (GPL off + resource census), not another
+guess.
 
 ## Caches
 
-Modern only, separate, and only when the final backend is modern: a
-preflight fallback sets no modern cache env at all. 3.2.1 has no
-`DXVK_STATE_CACHE_PATH`, so Java points `DXVK_SHADER_CACHE_PATH` at
-`user/dxvk_cache/custom-<import-id>/dxvk321/` (the import directory
-name, sanitised — re-importing a driver gets a fresh cache). That
-tree is already counted and wiped by Clear Cache. **The first modern
-launch therefore recompiles shaders/pipelines**: expect a slower
-first load and compile stutter, and judge smoothness on a second
-launch, not the first.
+Per **actual** driver, set natively after driver resolution (only
+native code knows what Auto picked or whether a probe fell back):
+`user/dxvk_cache/<key>/dxvk321/`, where key is `system`,
+`bundled-turnip` or `custom-<import-id>` (the dual-era custom path, so
+that cache survives; re-importing a driver gets a fresh one).
+System and Auto-that-picked-System share the System cache because the
+same driver ran; a cache is never shared across drivers. That tree is
+already counted and wiped by Clear Cache. **The first launch per
+driver recompiles shaders/pipelines** — judge smoothness on a second
+launch. The Mesa shader cache keeps its existing v1.1.0 behaviour (one
+shared `cacheDir/mesa_cache`, set before any driver opens); only the
+DXVK cache is per-driver, and no texture/cache fix is claimed.
 
-The 1.9 side is untouched on purpose, fallback launches included.
-Its state/pipeline caches and the Mesa cache keep the exact released
-locations — ROTTR's `driver-cache-v1` re-namespacing of 1.9/Mesa
-caches is deliberately *not* imported here, so trying this branch and
-going back to System (or back to v1.1.0) finds the old caches where
-they were. No texture/cache fix is claimed; cold-cache slow textures
-remain a first-time-only cost.
+## Switches and logging
 
-## Switches and logging on the modern backend
+- **Async / cache perf switches are only partial on 3.2.1** (no
+  `DXVK_ASYNC`, no state cache, no `VkPipelineCache`; logged loudly at
+  launch). Do not A/B-claim them.
+- **Info-level DXVK logging is temporary**, because device
+  compatibility is `Logger::info` in 3.2.1 and, with no fallback, an
+  unsupported driver must explain itself in the exported log. It comes
+  back down before any release.
+- **ZeroFG** is wired through the DXVK loader GIPA trampoline and
+  generated at x2 on the CI #119 Turnip v27 modern launch;
+  generated-frame counters are the proof, not feel or HUD alone.
 
-- **Async / cache perf switches are only partial on 3.2.1.** They are
-  1.9-era levers: `DXVK_ASYNC`, `DXVK_STATE_CACHE` and
-  `dxvk.enableStateCache` do not exist in the 3.2.1 source, and
-  3.2.1 creates no `VkPipelineCache` — its own compiler workers and
-  shader cache replace them. Do not read those two switches as
-  toggling the same thing on both backends, and do not A/B-claim them
-  on the modern backend.
-- **Info-level DXVK logging is temporary.** The modern backend runs
-  DXVK's log at `info` for this branch test because device
-  compatibility (`Found device:` / `Skipping: <reason>`) is
-  `Logger::info` in 3.2.1 and must be visible in the exported log.
-  The 1.9 backend keeps the released errors-only logging. Info
-  logging comes back down before any release; it is test
-  instrumentation, not a feature.
-- **ZeroFG is wired into both backends but unproven on modern.** The
-  presenter hook exists in the 1.9 library (device-verified at x2 in
-  v1.0.2, and System x2 worked again in CI #119) and in the 3.2.1
-  library, where no returned log has shown it generating yet.
-  Generated-frame counters in the log are the proof, not a smoother
-  feel or a higher HUD number alone.
-
-Graphics settings, resolution, AOT, saves, touch and rumble are the
-same code in both libraries; the only intended differences are the
-D3D11→Vulkan layer, its cache, and which driver the preflight allows
-onto it.
+Graphics settings, resolution, AOT-only, saves, touch and rumble are
+the same code as v1.1.0; the intended differences are the D3D11→Vulkan
+layer, its per-driver cache, and the `relaxedBarriers` default.
 
 ## Device test sequence
 
-Same scene and same settings for every step (note them; saved
-settings silently override defaults). Return the exported log plus a
-HUD screenshot — FPS, CPU, GPU, battery temperature — for each step.
+Same scene and same settings for every step (note them; saved settings
+silently override defaults). Return the exported log plus a HUD
+screenshot — FPS, CPU, GPU, battery temperature — for each step.
 
-1. **System Vulkan, ZeroFG off** — the 1.9 control. Confirm
-   `dual-dxvk-v2 preflight=skipped backend=dxvk-native-1.9` and that
-   the game looks and runs like v1.1.0 / CI #119 System. If this step
-   regresses, the dual packaging itself is broken and the later steps
-   prove nothing.
-2. **Imported n-plus-turnip-V11 (Mesa 26.3.2), ZeroFG off** — the
-   CI #119 crash driver. Either outcome is a pass for v2, and the log
-   line says which: `preflight=pass ... load-store=ext` (it had the
-   EXT alias; modern must then actually render, with the
-   `dxvk-modern-v6 load-store-op-none choice=` line in the DXVK log),
-   or `preflight=fallback` naming what is missing, with the game
-   running on 1.9 and the log proving the *imported* driver loaded
-   (`driver-open=preflight-reused`, custom-driver summary), not a
-   silent System switch. The CI #119 null-factory crash in either
-   case means v2 failed.
-3. **The other supported driver from CI #119, ZeroFG off** — name the
-   driver this time. Confirm `preflight=pass` and the imported driver
-   actually loaded. First modern launch compiles the new shader
-   cache; launch a second time and measure that one in the same scene
-   as step 1. The CI #119 glitch is **not** claimed fixed: screenshot
-   it in a known scene with the log, so it can be diagnosed instead of
-   guessed at.
-4. **Only if a modern step renders: that driver, ZeroFG x2** — proof
-   is the generated-frame counter in the log, then the same-scene HUD
-   numbers against the ZeroFG-off modern step.
+1. **System Vulkan, ZeroFG off** — the new, unproven combination
+   (ROTTR was black here). Confirm `dxvk-only-v1 ... driver=system
+   actual=system`, `Found device:` and whether the scene renders at
+   all. First launch compiles the System cache; measure the second.
+2. **Imported Mesa Turnip v27 r2 A8xx, ZeroFG off**, same scene as the
+   purple screenshot. Purple gone or not is evidence about
+   `relaxedBarriers`, not a promised fix; screenshot + log either way.
+3. **Imported n-plus-turnip-V11 (Mesa 26.3.2), ZeroFG off** — the
+   CI #119 crash driver. Either it renders (EXT alias, `choice=` line
+   in the log) or it fails loudly (`Skipping:` + factory `E_FAIL`, game
+   may exit). The null-factory crash means this build failed.
+4. **Only if a step renders: that driver, ZeroFG x2** — proof is the
+   generated-frame counter, then same-scene HUD numbers.
 
-What settles it: the preflight line plus loaded-driver lines for
-every launch, no CI #119 crash on n-plus-turnip-V11, and same-scene
-FPS/GPU/temperature on the second modern launch versus the System
-control. Until that exists, this branch has no performance or visual
-claim of any kind.
+Until that exists, this branch has no performance or visual claim.
+
+## DXVK version choice (2026-12-15 research)
+
+Keep **3.2.1** for the first SOTTR System test: SOTTR System modern is still untested, and 3.0.2/3.1.1 share the same dxbc-spirv shader compiler and Vulkan 1.4-era requirements as 3.2.1, minus later upload/Turnip fixes, so they would be serial guess builds. If System 3.2.1 is black or materially glitched, the next and only meaningful version step is **2.7.1** (legacy DXBC translator, `d3d11.floatControls` option, load_store_op_none optional; still dynamic rendering and optional GPL, hard-requires `VK_KHR_pipeline_library`, medium patch-port effort). No 3.0/3.1 loops, no DXVK-Native fallback on this branch, and 2.7.1 is not promised correct.
