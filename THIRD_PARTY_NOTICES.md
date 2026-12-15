@@ -19,16 +19,12 @@ Building the Android APK fetches and links the following open-source third-party
 ## DXVK Native 1.9.2b
 - **Project**: <https://github.com/Joshua-Ashton/dxvk-native> (upstream <https://github.com/doitsujin/dxvk>)
 - **License**: zlib/libpng License
-- **Usage**: Direct3D 11 & DXGI translation layer over Vulkan (with Android WSI in `gfx/dxvk/`). Released `main`/v1.1.0 and the Linux host dev build only: the `modern-dxvk` branch (`dxvk-only-v1`, a test build, not a release) does not fetch, compile or ship it in the Android APK. See `docs/DXVK_MODERN.md`.
+- **Usage**: Direct3D 11 & DXGI translation layer over Vulkan (with Android WSI in `gfx/dxvk/`). Released `main`/v1.1.0 and the Linux host dev build only: the `modern-dxvk` branch (`dxvk-only-v2`, a test build, not a release) does not fetch, compile or ship it in the Android APK. See `docs/DXVK_MODERN.md`.
 
-## DXVK 3.2.1 (`modern-dxvk` branch only)
-- **Project**: <https://github.com/doitsujin/dxvk>, pinned v3.2.1 commit `83247ae03db742faee609d31619a86dcdbfe0a3e`, fetched at build time with its pinned submodules, never committed
+## DXVK 2.7.1 (`modern-dxvk` branch only)
+- **Project**: <https://github.com/doitsujin/dxvk>, pinned v2.7.1 commit `c3dd74be6baec53786d4e064a572185b70347a17`, fetched at build time with its pinned submodules, never committed
 - **License**: zlib/libpng License (Copyright (c) 2017 Philip Rebohle, 2019 Joshua Ashton, 2019 Robin Kertels, 2023 Jeffrey Ellison)
-- **Usage**: Direct3D 11, D3D10 and DXGI translation layer over Vulkan, Meson cross-build with this project's Android WSI backend. On the `modern-dxvk` branch (`dxvk-only-v1`) this is the only Android backend, `libmain.so` for every Vulkan driver with no DXVK-Native fallback; it is not in the released v1.1.0 and this build is not device-verified yet.
-
-## dxbc-spirv (DXVK submodule, `modern-dxvk` branch only)
-- **License**: MIT License (Copyright (c) 2025 Philip Rebohle)
-- **Usage**: DXBC to SPIR-V shader compiler inside DXVK 3.2.1.
+- **Usage**: Direct3D 11, D3D10 and DXGI translation layer over Vulkan, Meson cross-build with this project's Android WSI backend. On the `modern-dxvk` branch (`dxvk-only-v2`) this is the only Android backend, `libmain.so` for every Vulkan driver with no DXVK-Native fallback; it is not in the released v1.1.0 and this build is not device-verified yet.
 
 ## libdisplay-info (DXVK submodule, `modern-dxvk` branch only)
 - **License**: MIT License (Copyright (c) 2022 The libdisplay-info Contributors)
@@ -65,7 +61,7 @@ Building the Android APK fetches and links the following open-source third-party
 ## ZeroFG
 - **Project**: hy300leosquizz-ctrl — <https://github.com/hy300leosquizz-ctrl/ZeroFG>
 - **License**: Apache License 2.0 OR GPL-2.0-or-later (used here under Apache-2.0)
-- **Usage**: Optional Vulkan frame generation (x2/x3/x4, off by default) in the DXVK presenter hook (`gfx/dxvk/zerofg_presenter.cpp`); fetched pinned at build time into `third_party/ZeroFG`, never committed. Verified generating frames on device (v1.0.2, 2026-12-13, log `sottr-log-20261213-153015`: `ZeroFG ready 960x448 format 37 x2`, 1201 generated frames). On the `modern-dxvk` branch the hook is wired into both DXVK backends, but frame generation on DXVK 3.2.1 is device-unproven.
+- **Usage**: Optional Vulkan frame generation (x2/x3/x4, off by default) in the DXVK presenter hook (`gfx/dxvk/zerofg_presenter.cpp`); fetched pinned at build time into `third_party/ZeroFG`, never committed. Verified generating frames on device (v1.0.2, 2026-12-13, log `sottr-log-20261213-153015`: `ZeroFG ready 960x448 format 37 x2`, 1201 generated frames). On the `modern-dxvk` branch the hook is wired into the only DXVK 2.7.1 backend, but frame generation on 2.7.1 is device-unproven.
 
 ## Noto Sans SemiBold
 - **Project**: Google Noto Fonts
