@@ -113,7 +113,7 @@ static void range_init_once(void)
                       (unsigned long long)g_ranges[i].code_lo, (unsigned long long)g_ranges[i].code_hi,
                       (unsigned long long)g_ranges[i].img_lo, (unsigned long long)g_ranges[i].img_hi);
 #if defined(SOTTR_DXVK19) || !defined(__ANDROID__)
-    w64_log_error("[dxvk] dual-dxvk-v1 backend=dxvk-native-1.9 com ranges=%d", g_nranges);
+    w64_log_error("[dxvk] dual-dxvk-v2 backend=dxvk-native-1.9 com ranges=%d", g_nranges);
     (void)dxvk;
 #else
     w64_log_error("[dxvk] dxvk-modern-v1 DXVK 3.2.1 com-libs=%d/2 ranges=%d zerofg-gipa=1 cache=dxvk321",

@@ -804,7 +804,7 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     snprintf(w64_userdir, sizeof w64_userdir, "%s", argc > 2 ? argv[2] : "/sdcard/Android/data/com.sottr.android/files/user");
     mkdir(w64_userdir, 0777);
 #ifdef SOTTR_DXVK19
-    /* dual-dxvk-v1, 1.9 backend: exact v1.1.0 env, nothing moved. */
+    /* dual-dxvk-v2, 1.9 backend: exact v1.1.0 env, nothing moved. */
     setenv("DXVK_STATE_CACHE_PATH", w64_userdir, 0);
     setenv("DXVK_LOG_PATH", w64_userdir, 0);
     setenv("DXVK_LOG_LEVEL", "none", 0); /* errors-only release: no DXVK log file churn */
@@ -903,6 +903,14 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     /* Append with separator instead of unlink: keep previous launch. */
     { FILE *lf = fopen(logp, "a"); if (lf) { fputs("===== launch =====\n", lf); fclose(lf); } }
     setenv("W64_LOGFILE", logp, 0);
+    /* dual-dxvk-v2: the Java launch preflight line that chose this
+     * library, loud in runtime.log before any driver load (and in
+     * last_diag.txt below), so no log has to guess which backend ran
+     * or why. Unset can only mean the Java side never set it. */
+    const char *dxvk_preflight = getenv("SOTTR_DXVK_PREFLIGHT");
+    if (!dxvk_preflight || !*dxvk_preflight)
+        dxvk_preflight = "dual-dxvk-v2 preflight=unknown reason=SOTTR_DXVK_PREFLIGHT-unset";
+    w64_log_error("[driver] %s", dxvk_preflight);
     { const char *z = getenv("SOTTR_ZEROFG");
       if (z && (z[0] == '2' || z[0] == '3' || z[0] == '4')) {
         extern void sottr_zerofg_reset(void);
@@ -1055,8 +1063,9 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
         snprintf(diagp, sizeof diagp, "%s/last_diag.txt", w64_userdir);
         FILE *df = fopen(diagp, "w");
         if (df) {
-            fprintf(df, "GPU: %s\n%s\nRender: %dx%d | Preset: %s | FPS: %d | AOT: sottrjit-v7 on-device\n",
-                    sottrGetDetectedGpu(), sottrGetVulkanDriverSummary(), g_sw, g_sh, preset, fps_cap);
+            fprintf(df, "GPU: %s\n%s\nRender: %dx%d | Preset: %s | FPS: %d | AOT: sottrjit-v7 on-device\nDXVK Preflight: %s\n",
+                    sottrGetDetectedGpu(), sottrGetVulkanDriverSummary(), g_sw, g_sh, preset, fps_cap,
+                    dxvk_preflight);
             fclose(df);
         }
     }

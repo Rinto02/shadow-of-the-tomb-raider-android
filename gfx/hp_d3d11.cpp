@@ -634,7 +634,7 @@ extern "C" int32_t hp_d3d11_create_device(void* adapter, uint32_t driver, uint32
         if (!once) {
             once = 1;
 #if defined(SOTTR_DXVK19) || !defined(__ANDROID__)
-            w64_log_error("[dxvk] dual-dxvk-v1 backend=dxvk-native-1.9 state-cache-path=%s",
+            w64_log_error("[dxvk] dual-dxvk-v2 backend=dxvk-native-1.9 state-cache-path=%s",
                           getenv("DXVK_STATE_CACHE_PATH") ? getenv("DXVK_STATE_CACHE_PATH") : "(unset)");
 #else
             w64_log_error("[dxvk] dxvk-modern-v1 DXVK 3.2.1 backend=dxvk-3.2.1 zerofg-gipa=1 shader-cache-path=%s DXVK_LOG_LEVEL=%s",
@@ -689,7 +689,21 @@ extern "C" int32_t hp_dxgi_create_factory(uint32_t flags, const void* riid, void
     if (!g_dxgi_factory) {
         HRESULT hr = CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&g_dxgi_factory));
         w64_log("[dxgi] CreateDXGIFactory(flags %#x) -> %#x %p", flags, unsigned(hr), g_dxgi_factory);
-        if (FAILED(hr)) { *out = nullptr; return hr; }
+        // dual-dxvk-v2 factory guard: CI #119 crashed here -- DXVK
+        // 3.2.1 skipped the only device (missing
+        // VK_KHR_load_store_op_none) and factory creation came back
+        // with no factory to QueryInterface on. The launch preflight
+        // should keep such a driver off 3.2.1 entirely, but a failed
+        // or empty factory must still be a loud E_FAIL to the guest,
+        // never a null dereference. S_FALSE with a factory is success
+        // and passes, as before.
+        if (FAILED(hr) || !g_dxgi_factory) {
+            w64_log_error("[dxgi] dual-dxvk-v2 FAILED CreateDXGIFactory1 hr=%#x factory=%p flags=%#x; returning E_FAIL, no adapters is not a crash",
+                          unsigned(hr), g_dxgi_factory, flags);
+            g_dxgi_factory = nullptr;
+            *out = nullptr;
+            return E_FAIL;
+        }
     }
     return g_dxgi_factory->QueryInterface(*static_cast<const IID*>(riid), out);
 }

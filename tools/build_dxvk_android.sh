@@ -21,6 +21,9 @@
 #     waitable object, Flush1, fence events)
 #   - GetFrameStatistics SyncQPCTime on the guest 10 MHz QPC clock
 #   - no versioned sonames (Android APK libraries), 16-KiB pages
+#   - dxvk-modern-v6: VK_EXT_load_store_op_none accepted when the
+#     KHR name is absent, and the singleton retries after a
+#     throwing construction instead of returning null forever
 # Deliberately NOT ported from the SOTTR 1.9 patch set
 # (gfx/dxvk/prepare.py): the GPU profiler, TBDR render-pass
 # patches and async pipeline compile (3.2.1 has upstream compiler
@@ -409,6 +412,73 @@ patch(P,
       '      uint32_t(surfaceFormat.format), " colorspace=", uint32_t(surfaceFormat.colorSpace),\n'
       '      " extent=", imageExtent.width, "x", imageExtent.height));\n')
 
+# ---- EXT load_store_op_none + singleton retry (dxvk-modern-v6) -----
+# SOTTR CI #119 device evidence: an imported Turnip (Mesa 26.3.2)
+# was rejected outright because 3.2.1 requires
+# VK_KHR_load_store_op_none ("No adapters"), and the next
+# CreateDXGIFactory then crashed on a null instance (below). A
+# supported other driver runs modern DXVK; its glitch is a separate
+# item and nothing here guesses at it.
+# VK_EXT_load_store_op_none and the KHR promotion are the same
+# extension: no feature struct or sType, identical
+# VK_ATTACHMENT_LOAD_OP_NONE / STORE_OP_NONE values, and DXVK only
+# tracks it as a VkBool32 set from the matched extension's
+# specVersion (chainFeature in dxvk_device_info.h). So when the
+# enumerated list has the EXT name but not KHR, rename both the
+# supported and enabled entries to EXT before upstream's matching
+# loop runs; matching, feature enablement and the enabled-extension
+# list then all see the name the driver actually exposes. KHR is
+# preferred and KHR drivers are untouched. Deliberately no Vulkan
+# 1.4 apiVersion forcing: a driver with neither name still fails
+# upstream's required-feature check, and the log line says so.
+patch("src/dxvk/dxvk_device_info.cpp",
+      "    // Use the supported spec version as a way to indicate extension support.\n"
+      "    // We may ignore certain extensions if the spec version is too old.\n",
+      "    {\n"
+      "      // SOTTR dxvk-modern-v6: accept VK_EXT_load_store_op_none\n"
+      "      // when the KHR name is absent (same extension, no feature\n"
+      "      // struct, same enum values). KHR stays preferred.\n"
+      "      auto sottrHasExtension = [&extensions] (const char* name) {\n"
+      "        return std::any_of(extensions.begin(), extensions.end(),\n"
+      "          [name] (const VkExtensionProperties& e) {\n"
+      "            return !std::strcmp(e.extensionName, name);\n"
+      "          });\n"
+      "      };\n\n"
+      "      bool sottrKhr = sottrHasExtension(VK_KHR_LOAD_STORE_OP_NONE_EXTENSION_NAME);\n"
+      "      bool sottrExt = sottrHasExtension(VK_EXT_LOAD_STORE_OP_NONE_EXTENSION_NAME);\n\n"
+      "      if (!sottrKhr && sottrExt) {\n"
+      "        m_extensionsSupported.khrLoadStoreOpNone =\n"
+      "          vk::makeExtension(VK_EXT_LOAD_STORE_OP_NONE_EXTENSION_NAME);\n"
+      "        m_extensionsEnabled.khrLoadStoreOpNone =\n"
+      "          vk::makeExtension(VK_EXT_LOAD_STORE_OP_NONE_EXTENSION_NAME);\n"
+      "      }\n\n"
+      '      Logger::warn(str::format("dxvk-modern-v6 load-store-op-none choice=",\n'
+      '        sottrKhr ? "khr" : sottrExt ? "ext" : "none",\n'
+      '        " khr=", sottrKhr ? 1 : 0,\n'
+      '        " ext=", sottrExt ? 1 : 0,\n'
+      '        " api=", VK_API_VERSION_MAJOR(m_properties.core.properties.apiVersion), ".",\n'
+      "                 VK_API_VERSION_MINOR(m_properties.core.properties.apiVersion),\n"
+      '        " maintenance5=", sottrHasExtension(VK_KHR_MAINTENANCE_5_EXTENSION_NAME) ? 1 : 0,\n'
+      '        " maintenance6=", sottrHasExtension(VK_KHR_MAINTENANCE_6_EXTENSION_NAME) ? 1 : 0,\n'
+      '        " swapchain=", sottrHasExtension(VK_KHR_SWAPCHAIN_EXTENSION_NAME) ? 1 : 0));\n'
+      "    }\n\n"
+      "    // Use the supported spec version as a way to indicate extension support.\n"
+      "    // We may ignore certain extensions if the spec version is too old.\n")
+# Same CI #119 log, second half: Singleton::acquire incremented
+# m_useCount before constructing, so when DxvkInstance threw ("No
+# adapters") the singleton stayed poisoned -- every later acquire
+# skipped construction and returned null, and the second
+# CreateDXGIFactory crashed dereferencing it at 0x28. Construct
+# whenever there is no object and count only a successful acquire,
+# so a retry really retries (and throws again, loudly, if the
+# driver is still unsuitable) instead of handing out null.
+patch("src/util/util_singleton.h",
+      "    if (!(m_useCount++))\n"
+      "      m_object = new T(constantArgs...);\n",
+      "    if (!m_object)\n"
+      "      m_object = new T(constantArgs...);\n"
+      "    m_useCount++;\n")
+
 print("DXVK 3.2.1 Android patches applied")
 PY
 
@@ -480,6 +550,7 @@ for lib in libdxvk_dxgi.so libdxvk_d3d11.so; do
     "$TOOLCHAIN/bin/llvm-nm" -D "$DEST/$lib" | grep -q " sottr_dxvk_register_host$"
     "$TOOLCHAIN/bin/llvm-nm" -D "$DEST/$lib" | grep -q " sottr_dxvk_set_instance_proc_addr$"
     strings "$DEST/$lib" | grep -q "dxvk-modern-v1 DXVK 3.2.1"
+    strings "$DEST/$lib" | grep -q "dxvk-modern-v6 load-store-op-none choice="
 done
 strings "$DEST/libdxvk_d3d11.so" | grep -q "dxvk-modern-v3 shared Vulkan device reused call="
 strings "$DEST/libdxvk_dxgi.so" | grep -q "dxvk-modern-v3 shared Vulkan device created call="
@@ -487,4 +558,4 @@ strings "$DEST/libdxvk_d3d11.so" | grep -q "dxvk-modern-v4 float-controls=sz-off
 strings "$DEST/libdxvk_d3d11.so" | grep -q "dxvk-modern-v5 present-alpha=forced-1 swapchain-format="
 strings "$DEST/libdxvk_d3d11.so" | grep -q "zerofg-gipa=1"
 ls -lh "$DEST"
-echo "DXVK 3.2.1 Android ARM64 build OK (dual-dxvk-v1 modern backend, dxvk-modern-v1/v3/v4/v5 in these libraries; COM ranges live in libmain)"
+echo "DXVK 3.2.1 Android ARM64 build OK (dual-dxvk-v1 modern backend, dxvk-modern-v1/v3/v4/v5/v6 in these libraries; COM ranges live in libmain)"

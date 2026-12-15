@@ -59,6 +59,29 @@ if(EXISTS ${ROOT}/third_party/libadrenotools/CMakeLists.txt)
   add_subdirectory(${ADRENO_DIR} adrenotools)
 endif()
 
+# dual-dxvk-v2 preflight: tiny standalone probe (no SDL/DXVK/game,
+# Vulkan headers only, every entry point via the imported driver's
+# vkGetInstanceProcAddr) loaded before either game library so Java can
+# still pick the backend. Always built and packaged; without
+# libadrenotools it falls back to a direct dlopen of the driver.
+# Headers: the pinned DXVK 3.2.1 submodule copy first, because that
+# is the exact header set DXVK itself builds against; the fetched
+# Vulkan-Headers v1.3.280 / NDK copies may predate some of the
+# maintenance5/6 feature structs checked here.
+add_library(vkpreflight SHARED ${CMAKE_CURRENT_SOURCE_DIR}/vk_preflight.cpp)
+if(EXISTS "${DXVK32_SOURCE}/include/vulkan/include/vulkan/vulkan.h")
+  target_include_directories(vkpreflight BEFORE PRIVATE "${DXVK32_SOURCE}/include/vulkan/include")
+elseif(EXISTS "${ROOT}/third_party/Vulkan-Headers/include/vulkan/vulkan.h")
+  target_include_directories(vkpreflight BEFORE PRIVATE "${ROOT}/third_party/Vulkan-Headers/include")
+endif()
+if(ADRENO_DIR)
+  target_compile_definitions(vkpreflight PRIVATE SOTTR_ADRENOTOOLS=1)
+  target_link_libraries(vkpreflight PRIVATE adrenotools)
+  target_link_options(vkpreflight PRIVATE "-Wl,--exclude-libs,libadrenotools.a:liblinkernsbypass.a")
+endif()
+target_compile_options(vkpreflight PRIVATE -O2 -std=c++17 -Wall -Wextra)
+target_link_libraries(vkpreflight PRIVATE log dl)
+
 file(GLOB RT_SOURCES CONFIGURE_DEPENDS ${ROOT}/runtime/src/*.c)
 
 # dual-dxvk-v1: the same game code twice. libmain links DXVK 3.2.1 shared

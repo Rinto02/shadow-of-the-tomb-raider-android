@@ -1,5 +1,6 @@
 #!/bin/sh
-# Build libmain.so (DXVK 3.2.1) + libmain19.so (DXVK 1.9) + libdxvk_*.so +
+# Build libmain.so (DXVK 3.2.1) + libmain19.so (DXVK 1.9) +
+# libvkpreflight.so (dual-dxvk-v2 driver probe) + libdxvk_*.so +
 # libSDL3.so + libadrenotools hooks (+ bundled Mesa Turnip) for arm64-v8a.
 # dual-dxvk-v1: tools/build_dxvk_android.sh must have staged
 # build/dxvk-modern/lib first (CMake fails loudly if it has not).
@@ -25,10 +26,14 @@ $CMAKE -S "$ROOT/android/native" -B "$BD" -G Ninja -DCMAKE_MAKE_PROGRAM="$NINJA"
   -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 \
   -DANDROID_STL=c++_static -DCMAKE_BUILD_TYPE=Release -DW64_LAZY_JIT=ON > "$BD.cmake.log" 2>&1 || { tail -40 "$BD.cmake.log"; exit 1; }
 if [ $# -gt 0 ]; then "$NINJA" -C "$BD" -j"${JOBS:-14}" "$@"; exit $?; fi
-"$NINJA" -C "$BD" -j"${JOBS:-14}" main main19
+"$NINJA" -C "$BD" -j"${JOBS:-14}" main main19 vkpreflight
 J="$ROOT/android/app/src/main/jniLibs/arm64-v8a"
 mkdir -p "$J"
 S="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
+# dual-dxvk-v2 preflight probe, loaded before either game library.
+# Missing = hard failure, never an APK that cannot choose a backend.
+test -f "$BD/libvkpreflight.so"
+"$S" --strip-unneeded -o "$J/libvkpreflight.so" "$BD/libvkpreflight.so"
 "$S" --strip-unneeded -o "$J/libmain.so" "$BD/libmain.so"
 "$S" --strip-unneeded -o "$J/libmain19.so" "$BD/libmain19.so"
 "$S" --strip-unneeded -o "$J/libSDL3.so" "$(find "$BD" -name libSDL3.so | head -1)"

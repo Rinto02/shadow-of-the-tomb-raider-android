@@ -34,9 +34,9 @@ import java.io.InputStream;
 
 /**
  * Runs Shadow of the Tomb Raider via clean-room on-device precompiled AOT only (no JIT during gameplay):
- * SDL3 hosts the Vulkan surface, input and audio; the game library (dual-dxvk-v1:
- * libmain.so = DXVK 3.2.1 for an imported custom driver, libmain19.so = DXVK-Native
- * 1.9.2b for System / Auto / bundled Turnip) hosts the Win64 runtime, Cranelift ARM64
+ * SDL3 hosts the Vulkan surface, input and audio; the game library (dual-dxvk-v2:
+ * libmain.so = DXVK 3.2.1 for an imported custom driver that passes the launch
+ * preflight, libmain19.so = DXVK-Native 1.9.2b otherwise) hosts the Win64 runtime, Cranelift ARM64
  * AOT compiler, WASAPI audio sink, libadrenotools Vulkan loader, and Direct3D 11 via DXVK.
  */
 public class SottrActivity extends SDLActivity {
@@ -166,35 +166,141 @@ public class SottrActivity extends SDLActivity {
         }
     };
 
-    /* dual-dxvk-v1 (branch modern-dxvk, adapted from ROTTR): two complete
+    /* dual-dxvk-v2 (branch modern-dxvk, adapted from ROTTR): two complete
      * game libraries ship in the APK.
      *   libmain.so   = DXVK 3.2.1, only for an imported custom driver
+     *                  that PASSES the launch preflight below
      *   libmain19.so = DXVK-Native 1.9.2b, for System / Auto / bundled
-     *                  Turnip (in ROTTR, 3.2.1 showed a black scene on the
-     *                  Qualcomm System driver; SOTTR itself is unproven)
+     *                  Turnip, and for an imported driver the preflight
+     *                  rejects (that driver is still loaded; only the
+     *                  D3D11 backend falls back)
+     * Why the preflight: in CI #119 an imported Turnip without
+     * VK_KHR_load_store_op_none got 3.2.1 on selection alone, DXVK
+     * skipped the device, and factory creation crashed on no adapters.
+     * libvkpreflight.so now opens the imported driver once, before any
+     * game library loads, and checks it against the full DXVK 3.2.1
+     * requirements (the EXT load-store-op-none alias counts: DXVK is
+     * patched to use it). The opened driver stays open in that library
+     * and vk_driver.cpp reuses its vkGetInstanceProcAddr instead of
+     * opening the driver a second time.
      * Decided once and cached, before the libraries load; the game process
      * is killed in onDestroy, so a changed driver takes effect on the next
      * start. The launcher intent wins: it says exactly "custom" only when
      * findSelected() resolved a real import, so a stale "custom:<deleted>"
      * pref can never select 3.2.1. Without an intent extra, the saved
-     * selection is resolved the same way. Limit: if a custom driver fails
-     * its native probe and falls back to System, 3.2.1 is already loaded. */
+     * selection is resolved the same way. The candidate is resolved ONCE
+     * here and reused by the env block in onCreate, so the driver that
+     * was preflighted is exactly the driver native code is told to load.
+     * Any preflight failure at all (library missing, JNI error, malformed
+     * answer) is a loud fallback to 1.9, never a crash and never 3.2.1
+     * on an unchecked driver. Residual limit: if a driver that passed
+     * somehow fails the native adapter probe, 3.2.1 is already loaded
+     * and vk_driver.cpp falls back to System, loudly. */
     private Boolean modernDxvk;
+    private boolean driverSelectionResolved;
+    private String intentVkMode;
+    private VulkanDriverManager.CustomDriver customCandidate;
+    private String dxvkPreflightLine;
+
+    /* libvkpreflight.so (android/native/vk_preflight.cpp): returns
+     * "1\t<line>" (pass, DXVK 3.2.1) or "0\t<line>" (fallback, 1.9),
+     * the line starting "dual-dxvk-v2 preflight=pass|fallback
+     * backend=... load-store=khr|ext|none ...". */
+    private native String nativeDxvkPreflight(String tempDir, String mesaCacheDir,
+                                               String driverDir, String driverLib);
+
+    private VulkanDriverManager.CustomDriver resolveCustomCandidate() {
+        if (!driverSelectionResolved) {
+            driverSelectionResolved = true;
+            android.content.Intent in = getIntent();
+            intentVkMode = in != null ? in.getStringExtra("vk_driver") : null;
+            if ("custom".equals(intentVkMode)) {
+                String dir = in.getStringExtra("vk_dir");
+                String lib = in.getStringExtra("vk_lib");
+                if (dir != null && !dir.isEmpty() && lib != null && !lib.isEmpty()) {
+                    String name = in.getStringExtra("vk_name");
+                    customCandidate = new VulkanDriverManager.CustomDriver(
+                            new File(dir).getName(), name != null ? name : lib, dir, lib);
+                }
+                // "custom" without dir/lib is malformed, not a candidate:
+                // no preflight, 1.9, and the env block passes the mode
+                // through exactly as before (native sees no dir/lib and
+                // takes its Auto branch).
+            } else if (intentVkMode == null) {
+                customCandidate = VulkanDriverManager.findSelected(this,
+                        getSharedPreferences(Launcher.PREFS, MODE_PRIVATE));
+            }
+            // Any other intent mode (system / turnip / auto / stale
+            // "custom:<deleted>") is deliberately not a candidate, even
+            // if the saved pref still points at an import.
+        }
+        return customCandidate;
+    }
+
+    private void writeLastDxvkPreflight(VulkanDriverManager.CustomDriver cd, String line) {
+        // user/last_dxvk_preflight.txt, read by the launcher diagnostic
+        // header. Written on EVERY launch, skipped ones included, so a
+        // System launch never leaves an older custom result looking
+        // current; dir/lib are recorded so the header can label a result
+        // recorded for another driver as stale. A write failure only
+        // loses the header line, never the launch.
+        try {
+            android.content.Intent in = getIntent();
+            String userExtra = in != null ? in.getStringExtra("user_dir") : null;
+            File user = userExtra != null ? new File(userExtra) : Launcher.userDir(this);
+            user.mkdirs();
+            String text = "driver-dir=" + (cd != null ? cd.dirPath : "-") + "\n"
+                    + "driver-lib=" + (cd != null ? cd.libName : "-") + "\n"
+                    + line + "\n";
+            try (FileOutputStream out = new FileOutputStream(
+                    new File(user, "last_dxvk_preflight.txt"))) {
+                out.write(text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+        } catch (Throwable t) {
+            Log.w("SOTTRRecomp", "[driver] dual-dxvk-v2 could not write last_dxvk_preflight.txt: " + t);
+        }
+    }
 
     private boolean useModernDxvk() {
         if (modernDxvk == null) {
-            android.content.Intent in = getIntent();
-            String vkMode = in != null ? in.getStringExtra("vk_driver") : null;
-            modernDxvk = vkMode != null ? "custom".equals(vkMode)
-                    : VulkanDriverManager.findSelected(this,
-                            getSharedPreferences(Launcher.PREFS, MODE_PRIVATE)) != null;
-            Log.i("SOTTRRecomp", "[driver] dual-dxvk-v1 backend="
-                    + (modernDxvk ? "dxvk-3.2.1" : "dxvk-native-1.9"));
+            VulkanDriverManager.CustomDriver cd = resolveCustomCandidate();
+            if (cd == null) {
+                modernDxvk = false;
+                dxvkPreflightLine = "dual-dxvk-v2 preflight=skipped backend=dxvk-native-1.9 reason=not-imported-driver";
+            } else {
+                try {
+                    // Same dirs the env block hands native code, so the
+                    // preflight opens the driver exactly where and how
+                    // the game would have.
+                    File vkTmp = new File(getCacheDir(), "adrenotools");
+                    vkTmp.mkdirs();
+                    File mesaCache = new File(getCacheDir(), "mesa_cache");
+                    mesaCache.mkdirs();
+                    System.loadLibrary("vkpreflight");
+                    String result = nativeDxvkPreflight(vkTmp.getAbsolutePath(),
+                            mesaCache.getAbsolutePath(), cd.dirPath, cd.libName);
+                    int tab = result != null ? result.indexOf('\t') : -1;
+                    String line = tab > 0 ? result.substring(tab + 1) : "";
+                    line = line.replace('\n', ' ').replace('\r', ' ').trim();
+                    if (tab != 1 || (result.charAt(0) != '1' && result.charAt(0) != '0')
+                            || !line.startsWith("dual-dxvk-v2 preflight=")) {
+                        throw new IllegalStateException("malformed preflight result: " + result);
+                    }
+                    modernDxvk = result.charAt(0) == '1';
+                    dxvkPreflightLine = line;
+                } catch (Throwable t) {
+                    modernDxvk = false;
+                    dxvkPreflightLine = "dual-dxvk-v2 preflight=fallback backend=dxvk-native-1.9 reason=preflight-error error="
+                            + String.valueOf(t).replaceAll("\\s+", "_");
+                }
+            }
+            Log.i("SOTTRRecomp", "[driver] " + dxvkPreflightLine);
+            writeLastDxvkPreflight(cd, dxvkPreflightLine);
         }
         return modernDxvk;
     }
 
-    /* dual-dxvk-v1: cache namespace for the modern backend only. A custom
+    /* dual-dxvk-v2: cache namespace for the modern backend only. A custom
      * import lives in filesDir/drivers/drv_<import time>/, so its directory
      * name is already a stable, unique per-import id: re-importing a driver
      * gets a fresh 3.2.1 shader cache instead of trusting a blob an earlier
@@ -560,32 +666,33 @@ public class SottrActivity extends SDLActivity {
         File mesaCache = new File(getCacheDir(), "mesa_cache");
         mesaCache.mkdirs();
         nativeSetenv("SOTTR_MESA_CACHE_DIR", mesaCache.getAbsolutePath());
-        String vkMode = (in != null && in.hasExtra("vk_driver")) ? in.getStringExtra("vk_driver") : null;
-        String customDir = null;
-        if ("custom".equals(vkMode)) {
-            customDir = in.getStringExtra("vk_dir");
+        /* dual-dxvk-v2: the candidate useModernDxvk() resolved and
+         * preflighted before the libraries loaded, reused verbatim --
+         * the env can never name a different driver than the one that
+         * was checked. A rejected import is still "custom" here: the
+         * imported driver loads, on the 1.9 library. The preflight line
+         * itself goes to native code now that a library is loaded, for
+         * runtime.log and last_diag.txt. */
+        useModernDxvk();
+        nativeSetenv("SOTTR_DXVK_PREFLIGHT", dxvkPreflightLine);
+        VulkanDriverManager.CustomDriver custom = resolveCustomCandidate();
+        String customDir = custom != null ? custom.dirPath : null;
+        if (custom != null) {
             nativeSetenv("SOTTR_VK_DRIVER", "custom");
-            nativeSetenv("SOTTR_VK_DRIVER_DIR", customDir);
-            nativeSetenv("SOTTR_VK_DRIVER_LIB", in.getStringExtra("vk_lib"));
-            nativeSetenv("SOTTR_VK_DRIVER_NAME", in.getStringExtra("vk_name"));
-        } else if (vkMode != null) {
+            nativeSetenv("SOTTR_VK_DRIVER_DIR", custom.dirPath);
+            nativeSetenv("SOTTR_VK_DRIVER_LIB", custom.libName);
+            nativeSetenv("SOTTR_VK_DRIVER_NAME", custom.name);
+        } else if (intentVkMode != null) {
             // A stale "custom:<deleted>" is not a native mode; it means Auto
-            // (the launcher label already reads Auto for it).
-            nativeSetenv("SOTTR_VK_DRIVER", vkMode.startsWith("custom:") ? "auto" : vkMode);
+            // (the launcher label already reads Auto for it). System /
+            // bundled Turnip / Auto pass through exactly as before.
+            nativeSetenv("SOTTR_VK_DRIVER", intentVkMode.startsWith("custom:") ? "auto" : intentVkMode);
         } else {
-            VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, prefs);
-            if (cd != null) {
-                customDir = cd.dirPath;
-                nativeSetenv("SOTTR_VK_DRIVER", "custom");
-                nativeSetenv("SOTTR_VK_DRIVER_DIR", cd.dirPath);
-                nativeSetenv("SOTTR_VK_DRIVER_LIB", cd.libName);
-                nativeSetenv("SOTTR_VK_DRIVER_NAME", cd.name);
-            } else {
-                String saved = prefs.getString(VulkanDriverManager.PREF_DRIVER_MODE, "auto");
-                nativeSetenv("SOTTR_VK_DRIVER", saved.startsWith("custom:") ? "auto" : saved);
-            }
+            String saved = prefs.getString(VulkanDriverManager.PREF_DRIVER_MODE, "auto");
+            nativeSetenv("SOTTR_VK_DRIVER", saved.startsWith("custom:") ? "auto" : saved);
         }
-        /* dual-dxvk-v1: modern backend only. 3.2.1 has no
+        /* dual-dxvk-v2: final modern backend only (a preflight
+         * fallback sets no modern cache env at all). 3.2.1 has no
          * DXVK_STATE_CACHE_PATH; its shader cache is DXVK_SHADER_CACHE_PATH,
          * pointed at a versioned per-import namespace under user/dxvk_cache/
          * (already counted and wiped by Clear Cache), so the 1.9 state /
@@ -601,7 +708,7 @@ public class SottrActivity extends SDLActivity {
                     modernCacheKey(customDir)), "dxvk321");
             dxvkCache.mkdirs();
             nativeSetenv("DXVK_SHADER_CACHE_PATH", dxvkCache.getAbsolutePath());
-            Log.i("SOTTRRecomp", "[driver] dual-dxvk-v1 backend=dxvk-3.2.1 shader-cache="
+            Log.i("SOTTRRecomp", "[driver] dual-dxvk-v2 backend=dxvk-3.2.1 shader-cache="
                     + dxvkCache.getAbsolutePath());
         }
 
