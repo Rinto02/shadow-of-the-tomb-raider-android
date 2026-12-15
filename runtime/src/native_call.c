@@ -116,7 +116,7 @@ static void range_init_once(void)
     w64_log_error("[dxvk] host dev build backend=dxvk-native-1.9 com ranges=%d", g_nranges);
     (void)dxvk;
 #else
-    w64_log_error("[dxvk] dxvk-only-v2 DXVK 2.7.1 com-libs=%d/2 ranges=%d zerofg-gipa=1 cache=dxvk271",
+    w64_log_error("[dxvk] dxvk-only-v2 DXVK 2.7.1 com-libs=%d/2 ranges=%d winfg-gipa=1 cache=dxvk271",
                   dxvk, g_nranges);
     if (dxvk < 2)
         w64_log_error("[dxvk] dxvk-only-v2 FAILED com range registration: %d/2 DXVK libraries found; "

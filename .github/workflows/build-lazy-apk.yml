@@ -50,7 +50,7 @@ jobs:
       # Source invariants only (mapping, HERBS wheel, Native default,
       # EN/DE strings); cheap, and before any expensive build step.
       - name: Check native touch invariants (sottr-native-touch-v1)
-        run: python3 tools/check_native_touch.py
+        run: python3 tools/check_native_touch.py && python3 tests/check_upscale_spirv.py
 
       - name: Free runner disk space
         run: |
@@ -139,9 +139,9 @@ jobs:
         with:
           path: |
             .ci-cache/ccache
-          key: native-${{ hashFiles('docker/Dockerfile', 'android/native/CMakeLists.txt', 'tools/build_dxvk_android.sh', 'gfx/dxvk_modern/**', 'gfx/dxvk/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: native-${{ hashFiles('docker/Dockerfile', 'android/native/CMakeLists.txt', 'tools/build_dxvk_android.sh', 'gfx/dxvk_modern/**', 'gfx/dxvk/**', 'gfx/winfg/**', 'gfx/upscale/**', 'gfx/hp_d3d11.cpp', 'android/native/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            native-${{ hashFiles('docker/Dockerfile', 'android/native/CMakeLists.txt', 'tools/build_dxvk_android.sh', 'gfx/dxvk_modern/**', 'gfx/dxvk/**') }}-
+            native-${{ hashFiles('docker/Dockerfile', 'android/native/CMakeLists.txt', 'tools/build_dxvk_android.sh', 'gfx/dxvk_modern/**', 'gfx/dxvk/**', 'gfx/winfg/**', 'gfx/upscale/**', 'gfx/hp_d3d11.cpp', 'android/native/**') }}-
             native-
 
       - name: Restore Gradle cache
@@ -226,7 +226,7 @@ jobs:
       # APK, libmain19/libvkpreflight ABSENT (a stale dual-era library
       # or a relabelled dual build fails here), the markers the code
       # actually logs, DT_NEEDED wiring, no versioned DXVK soname,
-      # ZeroFG, AOT-only, and the host COM-ranges test. Signing is the
+      # Win-FG/upscale, no ZeroFG/RE-INI, AOT-only, and the host COM-ranges test. Signing is the
       # existing stable-keystore step above + apksigner verify in
       # tools/build.sh, unchanged. Every grep below is a literal in the
       # source (no symbol-visibility guesses: CI #120 died on exactly
@@ -249,7 +249,7 @@ jobs:
           strings "$J/libmain.so" > /tmp/libmain.strings
           unzip -p "$APK" 'classes*.dex' | strings > /tmp/dex.strings
           # libmain: SOTTR dxvk-only-v2 wiring/COM markers (the strings
-          # in gfx/dxvk_modern + runtime/src/native_call.c) + ZeroFG.
+          # in gfx/dxvk_modern + runtime/src/native_call.c) + Win-FG/upscale.
           grep -m1 -F 'dxvk-only-v2 DXVK 2.7.1' /tmp/libmain.strings
           grep -m1 -F 'dxvk-only-v2 DXVK 2.7.1 com-libs=' /tmp/libmain.strings
           grep -m1 -F '[dxvk] com range %s code' /tmp/libmain.strings
@@ -257,9 +257,20 @@ jobs:
           grep -m1 -F 'dxvk-only-v2 DXVK 2.7.1 libs-wired=' /tmp/libmain.strings
           grep -m1 -F 'dxvk-only-v2 create-device adapter=' /tmp/libmain.strings
           grep -m1 -F 'SOTTR_DXVK_EXE_PATH' /tmp/libmain.strings
-          grep -m1 -F 'zerofg-gipa=1 cache=dxvk271' /tmp/libmain.strings
-          grep -m1 -F 'ZeroFG x%d requested' /tmp/libmain.strings
-          grep -m1 -F 'SOTTR_ZEROFG' /tmp/libmain.strings
+          grep -m1 -F 'winfg-gipa=1 cache=dxvk271' /tmp/libmain.strings
+          grep -m1 -F 'winfg-v1 Win-FG x2 %s (SOTTR_WINFG=%s) model=3 alpha=0.50 single-flight=1' /tmp/libmain.strings
+          grep -m1 -F 'winfg-v1 ACTIVE first generated frame presented' /tmp/libmain.strings
+          grep -m1 -F 'winfg-v1 summary presents' /tmp/libmain.strings
+          grep -m1 -F 'upscale-v1 mode=%s (SOTTR_UPSCALE=%s) sharpen=%s surface=%s spatial-only=1' /tmp/libmain.strings
+          grep -m1 -F 'upscale-v1 ACTIVE mode=' /tmp/libmain.strings
+          grep -m1 -F 'upscale-v1 GATE FAILED' /tmp/libmain.strings
+          grep -m1 -F 'upscale-v1 summary presents' /tmp/libmain.strings
+          grep -m1 -F 'SOTTR_SURFACE_SIZE' /tmp/libmain.strings
+          ! grep -qi 'zerofg' /tmp/libmain.strings
+          ! grep -q -F 'FramerateSetting' /tmp/libmain.strings
+          ! grep -q -F 'PCTextureQuality' /tmp/libmain.strings
+          ! grep -q -F 'sottr_config.ini' /tmp/libmain.strings
+          ! grep -rn -E 'FramerateSetting|PCTextureQuality|sottr_config\.ini' android/native gfx --include='*.c' --include='*.cpp'
           # dxvk-only-v2: actual-driver cache-namespace line + namespaces, driver
           # open, unsupported-driver factory guard, relaxedBarriers left
           # at the upstream default (no True line can be written).
@@ -293,8 +304,12 @@ jobs:
           strings /tmp/dxvk_dxgi.so > /tmp/dxvk_dxgi.strings
           grep -m1 -F 'dxvk-only-v2 DXVK 2.7.1 (c3dd74b)' /tmp/dxvk_d3d11.strings
           grep -m1 -F 'dxvk-only-v2 DXVK 2.7.1 (c3dd74b)' /tmp/dxvk_dxgi.strings
-          grep -m1 -F 'zerofg-gipa=1' /tmp/dxvk_d3d11.strings
-          grep -m1 -F 'zerofg-gipa=1' /tmp/dxvk_dxgi.strings
+          grep -m1 -F 'winfg-gipa=1' /tmp/dxvk_d3d11.strings
+          grep -m1 -F 'winfg-gipa=1' /tmp/dxvk_dxgi.strings
+          grep -m1 -F 'upscale-v1 dxvk271 1:1 top-left src=' /tmp/dxvk_d3d11.strings
+          grep -m1 -F 'SOTTR_UPSCALE_SRC' /tmp/dxvk_d3d11.strings
+          ! grep -qi 'zerofg' /tmp/dxvk_d3d11.strings
+          ! grep -qi 'zerofg' /tmp/dxvk_dxgi.strings
           grep -m1 -F 'Found device:' /tmp/dxvk_d3d11.strings
           grep -m1 -F 'dxvk-modern-v3 shared Vulkan device reused call=' /tmp/dxvk_d3d11.strings
           grep -m1 -F 'dxvk-modern-v3 shared Vulkan device created call=' /tmp/dxvk_dxgi.strings
@@ -339,8 +354,6 @@ jobs:
           if [ -f third_party/SDL3-3.2.12/CMakeLists.txt ] \
              && [ -f third_party/dxvk-2.7.1/meson.build ] \
              && [ -f third_party/dxvk-2.7.1/include/vulkan/include/vulkan/vulkan.h ] \
-             && [ -f third_party/ZeroFG/CMakeLists.txt ] \
-             && [ -f third_party/Vulkan-Headers/include/vulkan/vulkan.h ] \
              && [ -f third_party/libadrenotools/CMakeLists.txt ]; then
             echo "ok=true" >> "$GITHUB_OUTPUT"
           else
@@ -371,7 +384,7 @@ jobs:
         with:
           path: |
             .ci-cache/ccache
-          key: native-${{ hashFiles('docker/Dockerfile', 'android/native/CMakeLists.txt', 'tools/build_dxvk_android.sh', 'gfx/dxvk_modern/**', 'gfx/dxvk/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: native-${{ hashFiles('docker/Dockerfile', 'android/native/CMakeLists.txt', 'tools/build_dxvk_android.sh', 'gfx/dxvk_modern/**', 'gfx/dxvk/**', 'gfx/winfg/**', 'gfx/upscale/**', 'gfx/hp_d3d11.cpp', 'android/native/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Save Gradle cache
         if: always()

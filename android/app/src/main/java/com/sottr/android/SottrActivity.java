@@ -27,6 +27,7 @@ import android.widget.RelativeLayout;
 import android.widget.TextView;
 
 import org.libsdl.app.SDLActivity;
+import org.libsdl.app.SDLSurface;
 
 import java.io.File;
 import java.io.InputStream;
@@ -223,8 +224,31 @@ public class SottrActivity extends SDLActivity {
     }
 
     @Override protected String[] getLibraries() {
-        // dxvk-only-v2: always libmain (DXVK 2.7.1), every driver.
+        /* loggers-off (ROTTR 483261b): DXVK's logger is a static built
+         * when the .so loads, so native setenv in SDL_main is too late.
+         * SDL calls getLibraries() before loading anything; W64_LOG=1
+         * debugging keeps info. dxvk-only-v2: always libmain. */
+        try {
+            android.system.Os.setenv("DXVK_LOG_LEVEL", Launcher.LOG ? "info" : "none", true);
+        } catch (Throwable ignored) { }
         return new String[] { "SDL3", "main" };
+    }
+
+    /** Steam spelling -> ISO 639-1 for the runtime locale shim. */
+    private static String isoLang(String steam) {
+        switch (steam) {
+            case "french": return "fr";
+            case "italian": return "it";
+            case "german": return "de";
+            case "spanish": return "es";
+            case "polish": return "pl";
+            case "brazilian": return "pt";
+            case "russian": return "ru";
+            case "schinese": case "tchinese": return "zh";
+            case "koreana": return "ko";
+            case "arabic": return "ar";
+            default: return "en";
+        }
     }
 
     @Override protected String[] getArguments() {
@@ -246,7 +270,7 @@ public class SottrActivity extends SDLActivity {
     static native void nativeMouseButton(int btn, boolean down);
     static native long[] nativeBootStats();
     static native long[] nativeHudStats();
-    static native String nativeHudBadge();
+    // nativeHudBadge: dead (zero callers), declaration removed
     static native int nativeRumbleAmplitude();
     static native void nativeRumbleInit(int present, int amplitude, int sdk);
 
@@ -387,6 +411,7 @@ public class SottrActivity extends SDLActivity {
         initRumble();   // sottr-rumble-v1; polling starts in onResume
         android.content.Intent in = getIntent();
         SharedPreferences prefs = getSharedPreferences(Launcher.PREFS, MODE_PRIVATE);
+        Launcher.migrateGfxRealV1(prefs);
         // sottr-native-touch-v1: intent extra wins, else the saved
         // layout; absent/invalid is Native (old Auto/On/Off never read).
         touchLayout = (in != null && in.hasExtra(Launcher.PREF_TOUCH_LAYOUT))
@@ -517,20 +542,49 @@ public class SottrActivity extends SDLActivity {
 
         /* Graphics preset & FPS cap */
         String preset = (in != null && in.hasExtra("gfx_preset")) ? in.getStringExtra("gfx_preset") : prefs.getString(Launcher.PREF_PRESET, "balanced");
-        int fpsCap = (in != null && in.hasExtra("fps_cap")) ? in.getIntExtra("fps_cap", 60) : prefs.getInt(Launcher.PREF_FPS, 60);
+        if (!"low".equals(preset) && !"high".equals(preset)) preset = "balanced";
+        int fpsCap = (in != null && in.hasExtra("fps_cap")) ? in.getIntExtra("fps_cap", 60) : Launcher.fpsCap(prefs);
+        if (fpsCap != 30 && fpsCap != 60 && fpsCap != 90 && fpsCap != 120) fpsCap = 60;
         nativeSetenv("W64_GFX_PRESET", preset);
         nativeSetenv("W64_FPS_CAP", String.valueOf(fpsCap));
+        /* gfx-real-v1/winfg-v1/upscale-v1: always explicit on or off, so
+         * a stale env can never enable a path. Language is the one
+         * exception: "game" sets NO env, preserving the old stub and
+         * the language saved in-game. */
+        String aa = (in != null && in.hasExtra("aa_mode")) ? in.getStringExtra("aa_mode") : Launcher.aaMode(prefs);
+        if (!"off".equals(aa) && !"smaa".equals(aa)) aa = "taa";
+        boolean motionBlur = (in != null && in.hasExtra("motion_blur")) ? in.getBooleanExtra("motion_blur", false)
+                : prefs.getBoolean(Launcher.PREF_MOTION_BLUR, false);
+        boolean dof = (in != null && in.hasExtra("depth_of_field")) ? in.getBooleanExtra("depth_of_field", false)
+                : prefs.getBoolean(Launcher.PREF_DOF, false);
+        boolean winfg = (in != null && in.hasExtra("winfg_x2")) ? in.getBooleanExtra("winfg_x2", false)
+                : prefs.getBoolean(Launcher.PREF_WINFG, false);
+        String upscale = (in != null && in.hasExtra("upscale_mode")) ? in.getStringExtra("upscale_mode") : Launcher.upscaleMode(prefs);
+        if (!"sgsr1".equals(upscale) && !"fsr1".equals(upscale)) upscale = "off";
+        String sharpen = (in != null && in.hasExtra("upscale_sharpen")) ? in.getStringExtra("upscale_sharpen") : Launcher.sharpenMode(prefs);
+        if (!"low".equals(sharpen) && !"high".equals(sharpen)) sharpen = "default";
+        nativeSetenv("W64_AA_MODE", aa);
+        nativeSetenv("W64_MOTION_BLUR", motionBlur ? "1" : "0");
+        nativeSetenv("W64_DOF", dof ? "1" : "0");
+        nativeSetenv("SOTTR_WINFG", winfg ? "2" : "0");
+        nativeSetenv("SOTTR_UPSCALE", upscale);
+        nativeSetenv("SOTTR_UPSCALE_SHARP", sharpen);
+        String gameLang = (in != null && in.hasExtra("game_lang")) ? in.getStringExtra("game_lang") : Launcher.gameLang(prefs);
+        boolean langOk = false;
+        for (String l : Launcher.GAME_LANGS) langOk |= l.equals(gameLang);
+        if (langOk) {
+            nativeSetenv("SOTTR_STEAM_LANG", gameLang);
+            nativeSetenv("W64_LANG", isoLang(gameLang));
+        } else gameLang = "game";
         /* Split perf switches: each feature its own env, unset inherits legacy master. */
         boolean perfAsync = perfExtra(in, prefs, "perf_async", Launcher.PREF_PERF_ASYNC);
         boolean perfAffinity = perfExtra(in, prefs, "perf_affinity", Launcher.PREF_PERF_AFFINITY);
         boolean perfLatency = perfExtra(in, prefs, "perf_latency", Launcher.PREF_PERF_LATENCY);
         boolean perfCache = perfExtra(in, prefs, "perf_cache", Launcher.PREF_PERF_CACHE);
-        boolean perfLight = perfExtra(in, prefs, "perf_light", Launcher.PREF_PERF_LIGHT);
         nativeSetenv("W64_PERF_ASYNC", perfAsync ? "1" : "0");
         nativeSetenv("W64_PERF_AFFINITY", perfAffinity ? "1" : "0");
         nativeSetenv("W64_PERF_LATENCY", perfLatency ? "1" : "0");
         nativeSetenv("W64_PERF_CACHE", perfCache ? "1" : "0");
-        nativeSetenv("W64_PERF_LIGHT", perfLight ? "1" : "0");
         /* Graphics compression switches: each its own env, native forces the
          * matching game registry value at launch (see sottr_apply_gfx_switches). */
         nativeSetenv("W64_GFX_SCALE", String.valueOf(
@@ -541,7 +595,6 @@ public class SottrActivity extends SDLActivity {
             {"gfx_shadow_low", Launcher.PREF_GFX_SHADOW_LOW, "W64_GFX_SHADOW_LOW"},
             {"gfx_contact_off", Launcher.PREF_GFX_CONTACT_OFF, "W64_GFX_CONTACT_OFF"},
             {"gfx_ao_off", Launcher.PREF_GFX_AO_OFF, "W64_GFX_AO_OFF"},
-            {"gfx_aa_smaa", Launcher.PREF_GFX_AA_SMAA, "W64_GFX_AA_SMAA"},
             {"gfx_aniso_tri", Launcher.PREF_GFX_ANISO_TRI, "W64_GFX_ANISO_TRI"},
             {"gfx_cas", Launcher.PREF_GFX_CAS, "W64_GFX_CAS"},
             {"gfx_vol_off", Launcher.PREF_GFX_VOL_OFF, "W64_GFX_VOL_OFF"},
@@ -551,19 +604,16 @@ public class SottrActivity extends SDLActivity {
         };
         for (String[] g : gfxSwitches) {
             boolean on = (in != null && in.hasExtra(g[0]))
-                    ? in.getBooleanExtra(g[0], true) : Launcher.gfxPref(prefs, g[1]);
+                    ? in.getBooleanExtra(g[0], false) : Launcher.gfxPref(prefs, g[1]);
             nativeSetenv(g[2], on ? "1" : "0");
         }
-        /* ZeroFG frame generation multiplier (0=off, 2/3/4); native presenter
-         * hook in gfx/dxvk/zerofg_presenter.cpp, default off. */
-        nativeSetenv("SOTTR_ZEROFG", String.valueOf(
-                (in != null && in.hasExtra("zerofg")) ? in.getIntExtra("zerofg", 0)
-                        : prefs.getInt(Launcher.PREF_ZEROFG, 0)));
         nativeSetenv("W64_PERF_TWEAKS",
-                (perfAsync || perfAffinity || perfLatency || perfCache || perfLight) ? "1" : "0");
+                (perfAsync || perfAffinity || perfLatency || perfCache) ? "1" : "0");
         android.view.WindowManager.LayoutParams lp = getWindow().getAttributes();
         /* Most 120 Hz OLED panels reject 30 Hz and fall back to 120 Hz; request 60 Hz (exact 2x divider) for 30 FPS. */
-        lp.preferredRefreshRate = (fpsCap <= 30) ? 60f : (float) fpsCap;
+        /* Win-FG on: panel must show both frames (2x cap, max 120). */
+        lp.preferredRefreshRate = winfg ? (float) Math.min(120, fpsCap * 2)
+                : (fpsCap <= 30) ? 60f : (float) fpsCap;
         getWindow().setAttributes(lp);
 
         /* Vulkan driver selection (Auto / Bundled Turnip / System / Custom .zip/.so) */
@@ -604,25 +654,46 @@ public class SottrActivity extends SDLActivity {
         Log.i("SOTTRRecomp", "[driver] dxvk-only-v2 backend=dxvk-2.7.1 driver=" + vkMode
                 + " lib=libmain no-native-fallback=1");
 
-        /* Internal render resolution scaling (preserving exact device aspect ratio) */
+        /* RenderRes: same source the launcher label prints. Panel-equal
+         * size keeps the old native path (no fixed surface/render env).
+         * Upscaling: only the surface is panel-sized, and only when the
+         * render is smaller; game/DXGI/registry stay internal. */
         String resMode = (in != null && in.hasExtra("res_mode")) ? in.getStringExtra("res_mode") : prefs.getString(Launcher.PREF_RES, "720");
-        if (!"native".equals(resMode)) {
-            int maxW = "540".equals(resMode) ? 960 : "900".equals(resMode) ? 1600 : "1080".equals(resMode) ? 1920 : 1280;
-            DisplayMetrics dm = new DisplayMetrics();
-            getWindowManager().getDefaultDisplay().getRealMetrics(dm);
-            int w = Math.max(dm.widthPixels, dm.heightPixels), h = Math.min(dm.widthPixels, dm.heightPixels);
-            if (w > maxW) {
-                int sw = maxW, sh = Math.round((float) h * maxW / w / 16f) * 16;
+        int[] panel = Launcher.panelSize(this);
+        int[] rs = RenderRes.renderSize(resMode, panel[0], panel[1]);
+        boolean smaller = rs[0] < panel[0] || rs[1] < panel[1];
+        if (!"off".equals(upscale) && smaller) {
+            mSurface.setLayoutParams(new RelativeLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            mSurface.getHolder().setFixedSize(panel[0], panel[1]);
+            nativeSetenv("SOTTR_SURFACE_SIZE", panel[0] + "x" + panel[1]);
+            nativeSetenv("W64_RENDER_SIZE", rs[0] + "x" + rs[1]);
+        } else {
+            nativeSetenv("SOTTR_SURFACE_SIZE", "");
+            if (smaller) {
                 mSurface.setLayoutParams(new RelativeLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-                mSurface.getHolder().setFixedSize(sw, sh);
-                nativeSetenv("W64_RENDER_SIZE", sw + "x" + sh);
+                mSurface.getHolder().setFixedSize(rs[0], rs[1]);
+                nativeSetenv("W64_RENDER_SIZE", rs[0] + "x" + rs[1]);
             }
         }
+        SDLSurface.setRenderSize(rs[0], rs[1]); // mouse/pen in render pixels
+        Log.i("SOTTRRecomp", "[gfx] gfx-real-v1 res=" + RenderRes.normalizeResMode(resMode)
+                + " render=" + rs[0] + "x" + rs[1] + " panel=" + panel[0] + "x" + panel[1]
+                + " preset=" + preset + " aa=" + aa + " motionblur=" + (motionBlur ? 1 : 0)
+                + " dof=" + (dof ? 1 : 0) + " fps=" + fpsCap
+                + " winfg-v1=" + (winfg ? "x2" : "off") + " upscale-v1=" + upscale
+                + " sharpen=" + sharpen + " surface="
+                + (!"off".equals(upscale) && smaller ? panel[0] + "x" + panel[1] : "render")
+                + " lang=" + gameLang + " hud-honest-v1=measured-presents");
     }
 
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
         int kc = event.getKeyCode();
-        if (kc == KeyEvent.KEYCODE_BACK) {
+        // Only phone system Back sends Esc; a gamepad-source BACK/B must
+        // fall through to SDL as a pad button (ROTTR hw-pad fix).
+        InputDevice dev = event.getDevice();
+        boolean padSource = (((event.getSource()) | (dev != null ? dev.getSources() : 0))
+                & (InputDevice.SOURCE_GAMEPAD | InputDevice.SOURCE_JOYSTICK)) != 0;
+        if (kc == KeyEvent.KEYCODE_BACK && !padSource) {
             if (event.getAction() == KeyEvent.ACTION_DOWN) nativeKey(0x1B /* VK_ESCAPE */, true);
             else if (event.getAction() == KeyEvent.ACTION_UP) nativeKey(0x1B /* VK_ESCAPE */, false);
             return true;

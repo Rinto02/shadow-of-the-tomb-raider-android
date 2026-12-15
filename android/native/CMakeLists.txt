@@ -29,20 +29,10 @@ foreach(_dxvk dxgi d3d11)
   set_target_properties(dxvk_${_dxvk} PROPERTIES IMPORTED_LOCATION "${DXVK_LIBS}/libdxvk_${_dxvk}.so")
 endforeach()
 
-# ZeroFG frame generation (Apache-2.0, fetched by tools/fetch_deps.sh into
-# third_party/ZeroFG, never committed). Presenter hook:
-# gfx/dxvk/zerofg_presenter.cpp -- the file lives under gfx/dxvk/ for
-# history only; it includes Vulkan + ZeroFG headers and no DXVK 1.9
-# header or symbol, so libmain compiles it directly and routes DXVK
-# 2.7.1's loader through its vkGetInstanceProcAddr wrapper
-# (zerofg-gipa=1). No DXVK 1.9 archive is built for Android.
-set(SOTTR_ZEROFG OFF)
-if(EXISTS ${ROOT}/third_party/ZeroFG/CMakeLists.txt)
-  set(SOTTR_ZEROFG ON)
-  set(ZEROFG_PREBUILT_SHADERS ON CACHE STRING "" FORCE)
-  set(ZEROFG_VULKAN_HEADERS_DIR "${ROOT}/third_party/Vulkan-Headers/include" CACHE PATH "" FORCE)
-  add_subdirectory(${ROOT}/third_party/ZeroFG zerofg)
-endif()
+# Win-FG x2 + SGSR1/FSR1 presenter (gfx/winfg + gfx/upscale, vendored
+# MIT/BSD-3, no fetch): compiled into libmain below, DXVK 2.7.1's loader
+# routes through its vkGetInstanceProcAddr wrapper (winfg-gipa=1).
+# Both off = pure pass-through. No DXVK 1.9 archive is built for Android.
 
 set(ADRENO_DIR "")
 if(EXISTS ${ROOT}/third_party/libadrenotools/CMakeLists.txt)
@@ -78,20 +68,10 @@ function(sottr_game_library name)
 endfunction()
 
 sottr_game_library(main ${ROOT}/gfx/dxvk_modern/hp_platform.cpp
-    ${ROOT}/gfx/dxvk/zerofg_presenter.cpp)
+    ${ROOT}/gfx/winfg/winfg_presenter.cpp ${ROOT}/gfx/winfg/framegen.cpp
+    ${ROOT}/gfx/upscale/fsr1_constants.cpp)
 target_include_directories(main PRIVATE ${ROOT}/gfx/dxvk_modern
     ${DXVK271_SOURCE}/include ${DXVK271_SOURCE}/include/native
     ${DXVK271_SOURCE}/include/native/windows ${DXVK271_SOURCE}/include/native/directx)
 target_compile_definitions(main PRIVATE NOMINMAX VK_USE_PLATFORM_ANDROID_KHR)
 target_link_libraries(main PRIVATE dxvk_d3d11 dxvk_dxgi)
-if(SOTTR_ZEROFG)
-  target_link_libraries(main PRIVATE zerofg::zerofg)
-  # The fetched Vulkan 1.3 headers before any
-  # DXVK/NDK copy, because ZeroFG needs the 1.3 types.
-  target_include_directories(main BEFORE PRIVATE "${ROOT}/third_party/Vulkan-Headers/include")
-endif()
-# ZeroFG is C++20; the rest of libmain stays C++17 (sottr_game_library).
-# A source COMPILE_OPTIONS entry lands after the target options, so
-# -std=c++20 wins over the target's -std=c++17 for this file only.
-set_source_files_properties(${ROOT}/gfx/dxvk/zerofg_presenter.cpp
-    PROPERTIES COMPILE_OPTIONS "-std=c++20")

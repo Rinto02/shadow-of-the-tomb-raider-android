@@ -1,5 +1,5 @@
 /*
- * android_main.c - SDL3 entry on Android for Shadow of the Tomb Raider (RE Engine, DX11).
+ * android_main.c - SDL3 entry on Android for Shadow of the Tomb Raider (DX11).
  * SDLActivity calls SDL_main on its SDLThread with <game dir> <user dir>.
  */
 #define _GNU_SOURCE
@@ -38,6 +38,10 @@ void w64_user32_post_input(uint32_t msg, uint64_t wp, uint64_t lp);
 void w64_user32_key_state(int vk, int down);
 void w64_user32_mouse_pos(int x, int y);
 void w64_user32_raw_mouse(int dx, int dy, uint16_t buttons, int16_t wheel);
+void w64_user32_mouse_button(int btn, int down);
+void w64_user32_mouse_move(int x, int y, int dx, int dy);
+void w64_user32_mouse_wheel(int delta);
+void w64_user32_clear_input(void);
 void w64_user32_key(int vk, int down);
 void w64_user32_click(int x, int y);
 void w64_user32_hold_frames(int n);
@@ -162,6 +166,8 @@ static void attach_surface(void)
 #define WM_ACTIVATEAPP 0x001C
 static _Atomic int g_backgrounded; /* HUD GPU sampler pauses in background */
 
+static void clear_held_input(void);
+static void stop_hw_rumble(void);
 static bool SDLCALL app_lifecycle_watch(void *userdata, SDL_Event *e)
 {
     (void)userdata;
@@ -172,6 +178,8 @@ static bool SDLCALL app_lifecycle_watch(void *userdata, SDL_Event *e)
             SDL_ClearAudioStream(g_astream);
         }
         w64_user32_post_input(WM_ACTIVATEAPP, 0, 0);
+        stop_hw_rumble();
+        clear_held_input();
         hp_wsi_pause(1, 2000);
         hp_wsi_set_window(NULL);
         if (hp_dxvk_save_pipeline_cache) hp_dxvk_save_pipeline_cache();
@@ -376,6 +384,7 @@ static void gamepad_event(const SDL_Event *e)
         int s = find_pad_slot(e->gdevice.which);
         if (s >= 0) {
             pthread_mutex_lock(&g_pad_mu);
+            SDL_RumbleGamepad(g_pads[s], 0, 0, 0);
             SDL_CloseGamepad(g_pads[s]);
             g_pads[s] = NULL;
             memset(&g_hw_pads[s], 0, sizeof g_hw_pads[s]);
@@ -412,6 +421,78 @@ static void gamepad_event(const SDL_Event *e)
     default: return;
     }
     pad_publish();
+}
+
+static void clear_held_input(void)
+{
+    pthread_mutex_lock(&g_pad_mu);
+    memset(&g_vpad, 0, sizeof g_vpad);
+    memset(g_hw_pads, 0, sizeof g_hw_pads);
+    g_hw_btn_mask = 0;
+    pthread_mutex_unlock(&g_pad_mu);
+    w64_user32_clear_input();
+    pad_publish();
+}
+static void stop_hw_rumble(void)
+{
+    pthread_mutex_lock(&g_pad_mu);
+    for (int i = 0; i < MAX_HW_PADS; i++)
+        if (g_pads[i]) SDL_RumbleGamepad(g_pads[i], 0, 0, 0);
+    pthread_mutex_unlock(&g_pad_mu);
+}
+/* Runtime xinput.c weak hook (25 ms activity poll): a real hardware pad
+ * rumbles itself (heavy-only motor speeds) and the phone stays silent. */
+int w64_hw_pad_rumble(uint16_t left, uint16_t right)
+{
+    int hw = 0;
+    pthread_mutex_lock(&g_pad_mu);
+    for (int i = 0; i < MAX_HW_PADS; i++)
+        if (g_pads[i]) {
+            hw = 1;
+            SDL_RumbleGamepad(g_pads[i], left, right, (left || right) ? 100 : 0);
+        }
+    pthread_mutex_unlock(&g_pad_mu);
+    if (hw && (left || right)) {
+        static int logged;
+        if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
+            w64_log_error("[rumble] physical-pad rumble left=%u right=%u (phone silent)", left, right);
+    }
+    return hw;
+}
+/* External mouse (ROTTR). SDL positions are render pixels (SDLSurface
+ * maps view -> render size); touch-synthesized/pen ids ignored. */
+static int mouse_is_real(SDL_MouseID which)
+{
+    if (which == SDL_TOUCH_MOUSEID) return 0;
+#ifdef SDL_PEN_MOUSEID
+    if (which == SDL_PEN_MOUSEID) return 0;
+#endif
+    return 1;
+}
+static int clampi(int v, int hi) { return v < 0 ? 0 : hi > 0 && v >= hi ? hi - 1 : v; }
+static void mouse_event(const SDL_Event *e)
+{
+    static int logged;
+    if (e->type == SDL_EVENT_MOUSE_MOTION) {
+        if (!mouse_is_real(e->motion.which)) return;
+        if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
+            w64_log_error("[input] external mouse id=%u render=%dx%d", (unsigned)e->motion.which, g_sw, g_sh);
+        w64_user32_mouse_move(clampi((int)e->motion.x, g_sw), clampi((int)e->motion.y, g_sh),
+                              (int)e->motion.xrel, (int)e->motion.yrel);
+    } else if (e->type == SDL_EVENT_MOUSE_BUTTON_DOWN || e->type == SDL_EVENT_MOUSE_BUTTON_UP) {
+        if (!mouse_is_real(e->button.which)) return;
+        w64_user32_mouse_pos(clampi((int)e->button.x, g_sw), clampi((int)e->button.y, g_sh));
+        int vk = e->button.button == SDL_BUTTON_RIGHT ? 2
+               : e->button.button == SDL_BUTTON_MIDDLE ? 4
+               : e->button.button == SDL_BUTTON_X1 ? 5
+               : e->button.button == SDL_BUTTON_X2 ? 6 : 1;
+        w64_user32_mouse_button(vk, e->button.down ? 1 : 0);
+    } else if (e->type == SDL_EVENT_MOUSE_WHEEL) {
+        if (!mouse_is_real(e->wheel.which)) return;
+        float y = e->wheel.y;
+        if (e->wheel.direction == SDL_MOUSEWHEEL_FLIPPED) y = -y;
+        w64_user32_mouse_wheel((int)(y * 120.0f));
+    }
 }
 
 JNIEXPORT void JNICALL Java_com_sottr_android_SottrActivity_nativeSetPad(JNIEnv *env, jclass cls, jint buttons, jint lt, jint rt,
@@ -559,44 +640,24 @@ static int gpu_busy_percent(void)
     return pct;
 }
 
-/* HUD stats: {frames, EMA frame interval us, age of last present ms, GPU busy % (-1 = n/a)} */
+extern void sottr_winfg_stats(uint64_t *input, uint64_t *output, int *state);
+/* HUD stats: {submitted S_OK presents, EMA interval us, age ms, GPU %,
+ * hud-honest-v1 measured real presents, measured output presents, FG state 0/1/2} */
 JNIEXPORT jlongArray JNICALL Java_com_sottr_android_SottrActivity_nativeHudStats(JNIEnv *env, jclass cls)
 {
     (void)cls;
     uint64_t frames = 0, interval_us = 0;
     int64_t age_ms = -1;
     if (hp_frame_stats) hp_frame_stats(&frames, &interval_us, &age_ms);
-    jlong vals[4] = { (jlong)frames, (jlong)interval_us, (jlong)age_ms, (jlong)gpu_busy_percent() };
-    jlongArray out = (*env)->NewLongArray(env, 4);
-    if (out) (*env)->SetLongArrayRegion(env, out, 0, 4, vals);
+    uint64_t fg_in = 0, fg_out = 0; int fg_state = 0;
+    sottr_winfg_stats(&fg_in, &fg_out, &fg_state);
+    jlong vals[7] = { (jlong)frames, (jlong)interval_us, (jlong)age_ms, (jlong)gpu_busy_percent(),
+                      (jlong)fg_in, (jlong)fg_out, (jlong)fg_state };
+    jlongArray out = (*env)->NewLongArray(env, 7);
+    if (out) (*env)->SetLongArrayRegion(env, out, 0, 7, vals);
     return out;
 }
 
-
-/* HUD badge: actual running Vulkan driver name, derived from the loader summary
- * (custom driver name as imported, bundled Turnip, or system driver). */
-JNIEXPORT jstring JNICALL Java_com_sottr_android_SottrActivity_nativeHudBadge(JNIEnv *env, jclass cls)
-{
-    (void)cls;
-    const char *sum = sottrGetVulkanDriverSummary();
-    char badge[64] = "VULKAN";
-    if (sum) {
-        const char *custom = strstr(sum, "Custom '");
-        if (custom) {
-            const char *start = custom + 8;
-            const char *end = strchr(start, '\'');
-            size_t n = end ? (size_t)(end - start) : strlen(start);
-            if (n >= sizeof(badge)) n = sizeof(badge) - 1;
-            memcpy(badge, start, n);
-            badge[n] = '\0';
-        } else if (strstr(sum, "Mesa Turnip")) {
-            snprintf(badge, sizeof(badge), "TURNIP");
-        } else if (strstr(sum, "System")) {
-            snprintf(badge, sizeof(badge), "SYSTEM VK");
-        }
-    }
-    return (*env)->NewStringUTF(env, badge);
-}
 
 JNIEXPORT jint JNICALL Java_com_sottr_android_SottrActivity_nativeInputContext(JNIEnv *env, jclass cls)
 {
@@ -664,137 +725,11 @@ static void mkdirs(const char *path)
     mkdir(buf, 0777);
 }
 
-/* Seed sottr_config.ini into <userdir>/game_overlay/ on first run or whenever the user
- * switches Resolution, Graphics Preset, or FPS cap in the launcher (original PC folder stays RO).
- * Uses exact RE Engine DX11 INI keys & inverted boolean indices (0 = On, 1 = Off) verified on device. */
-static void seed_sottr_config(const char *userdir, int sw, int sh, int fps_cap, const char *preset)
-{
-    char dir[1400], p[1500], mp[1500];
-    snprintf(dir, sizeof dir, "%s/game_overlay", userdir);
-    mkdirs(dir);
-    snprintf(p, sizeof p, "%s/sottr_config.ini", dir);
-    snprintf(mp, sizeof mp, "%s/.cfg_sottr_v9", userdir);
-    long pages = sysconf(_SC_PHYS_PAGES), ps = sysconf(_SC_PAGESIZE);
-    uint64_t ram = (pages > 0 && ps > 0) ? (uint64_t)pages * (uint64_t)ps : (8ull << 30);
-    const char *panvk_env = getenv("SOTTR_PANVK");
-    int is_panvk = (panvk_env && panvk_env[0] == '1');
-    int low_ram = (ram <= (9ull << 30)) || is_panvk;
-    int is_low = (preset && strcmp(preset, "low") == 0);
-    int is_high = (preset && strcmp(preset, "high") == 0);
-    const char *il_env = getenv("HP_SOTTR_INTERLACED");
-    /* Use RE Engine native temporal Interlaced rendering by default on Low, and on <=8 GB / 30 FPS
-     * mobile thermal profiles at Balanced/900p+ (cuts G-buffer & deferred lighting ~42% while TAA
-     * reconstructs a crisp frame; >=12 GB flagships like Odin 3 stay full Progressive). */
-    int auto_il = is_low || is_panvk || (low_ram && (fps_cap == 30 || sw >= 1600));
-    int rmethod = (il_env && *il_env) ? (atoi(il_env) != 0 ? 1 : 0) : (auto_il ? 1 : 0);
-    const char *fsr_env = getenv("HP_SOTTR_FSR");
-    int fsr_ovr = (fsr_env && *fsr_env) ? atoi(fsr_env) : -1;
-    char want_sig[128], have_sig[128] = "";
-    int perf = perf_on("W64_PERF_LIGHT"); /* light Balanced switch; sig change reseeds config */
-    snprintf(want_sig, sizeof want_sig, "%s:%d:%dx%d:r%d:p%d:m%d:f%d:perf%d\n",
-             preset ? preset : "balanced", fps_cap, sw, sh, low_ram, is_panvk, rmethod, fsr_ovr, perf);
-    FILE *mf = fopen(mp, "rb");
-    if (mf) {
-        size_t n = fread(have_sig, 1, sizeof have_sig - 1, mf);
-        have_sig[n] = 0;
-        fclose(mf);
-    }
-    if (access(p, F_OK) == 0 && strcmp(have_sig, want_sig) == 0) return;
-
-    int res_idx = 0;
-    for (int i = 0, mw = 0, mh = 0; w64_user32_mode(i, &mw, &mh); i++) {
-        if (mw == sw && mh == sh) res_idx = i;
-    }
-
-    /* Default: Balanced.
-     * - >=12 GB flagships (e.g. Odin 3 / Adreno 830): full Progressive, 3 GB tex, 8x AF, High mesh/shadows,
-     *   HBAO+, Mid Volumetrics, SSR, SSSS, Contact Shadows, FXAA+TAA, FSR Ultra Quality.
-     * - <=8 GB devices (e.g. Tab S8 Ultra / Adreno 730): mobile thermal Balanced — High 1 GB tex, 8x AF,
-     *   Mid mesh, 512px Shadows + Shadow Cache, SSAO, Low Volumetrics, Bloom, TAA, Lens Distortion off
-     *   (sharper + faster), Interlaced + resolution-scaled FSR (UQ @ <=720p, Quality @ 900p, Balanced @ 1080p+)
-     *   for sustained locked 30 fps even at 900p/1080p under Snapdragon 8 Gen 1 thermal equilibrium. */
-    int tex = 5, samp = 4, mesh = 2, aa = 3, shd = 3, ao = 2, flare = 0;
-    int vol = 1, refl = 0, ssss = 0, dof = 1, lens = 2, cshd = 0, part = 0, fsr = 1;
-    if (is_low) {
-        /* 0.25 GB textures on <=8 GB devices (avoids LMK kills), 1 GB on >=12 GB + 2x AF + FSR. */
-        tex = low_ram ? 1 : 3; samp = 2; mesh = 1; aa = 1; shd = 1; ao = 0; flare = 1;
-        vol = 0; refl = 1; ssss = 1; dof = 1; lens = 0; cshd = 1; part = 1;
-        fsr = (low_ram && sw >= 1920) ? 3 : 2;
-    } else if (is_high) {
-        /* High PC fidelity: 4 GB textures (2 GB on <=8 GB RAM), 16x AF, HBAO+, SSR, Volumetrics. */
-        tex = low_ram ? 4 : 6; samp = 5; mesh = low_ram ? 2 : 3; aa = 3;
-        shd = low_ram ? 2 : 4; ao = 2; flare = 0; vol = low_ram ? 1 : 2;
-        refl = 0; ssss = 0; dof = 0; lens = 2; cshd = 0; part = 0;
-        fsr = (low_ram && sw >= 1920) ? 1 : 0;
-    } else if (low_ram || perf) {
-        /* Light Balanced: mobile-thermal balanced even on 12 GB (device proof: flagship
-         * balanced at 720p pins GPU 100%, 16-26 FPS, 42C). Lighter tex/shadow/AO/FSR. */
-        tex = 3; samp = 3; mesh = 1; aa = 2; shd = 1; ao = 1; flare = 1;
-        vol = 0; refl = 1; ssss = 1; dof = 1; lens = 0; cshd = 1; part = 1;
-        fsr = (sw >= 1920) ? 3 : (sw >= 1500) ? 2 : 1;
-    }
-    if (is_panvk && tex > 2) tex = 2; /* PanVK: cap texture pool at 0.5 GB to avoid ~2.7 GB VRAM OOM */
-    if (fsr_ovr >= 0 && fsr_ovr <= 4) fsr = fsr_ovr;
-    /* Always use PCFrame_Rate=2 (Variable) in the game so the precision monotonic pacer in
-     * hp_native_present() is the single source of truth for 30/60 FPS pacing (avoids double-limiting
-     * with the game's FIXING30 sleeper and prevents 150-300 fps menu thermal spikes on 120 Hz MAILBOX). */
-    int fr = 2;
-    FILE *f = fopen(p, "wb");
-    if (!f) return;
-    fprintf(f,
-        "[Render]\r\n"
-        "Capability=DirectX11\r\n"
-        "TargetPlatform=DirectX11\r\n"
-        "MainMenu=True\r\n"
-        "LastCrashReport=\r\n"
-        "[RenderConfig]\r\n"
-        "RenderConfigEnable=True\r\n"
-        "NormalWindowResolution=%d,%d\r\n"
-        "FullScreenMode=False\r\n"
-        "WindowMode=Borderless\r\n"
-        "VSync=False\r\n"
-        "FramerateSetting=%s\r\n"
-        "PCDXver=DirectX11\r\n"
-        "PCColorSpace=0\r\n"
-        "PCWindowMode=2\r\n"
-        "PCResolution=%d\r\n"
-        "PCRefreshRate=0\r\n"
-        "PCFrame_Rate=%d\r\n"
-        "PCVSync=1\r\n"
-        "PCRenderingMethod=%d\r\n"
-        "PCImage_Quality=5\r\n"
-        "PCTextureQuality=%d\r\n"
-        "PCSamplerQuality=%d\r\n"
-        "PCMeshQuality=%d\r\n"
-        "PCAntiAliasing=%d\r\n"
-        "PCMotionBlurEnable=1\r\n"
-        "PCShadowQuality=%d\r\n"
-        "PCShadowCacheEnable=0\r\n"
-        "PCAOSetting=%d\r\n"
-        "PCBloomEnable=0\r\n"
-        "PCLensFlareEnable=%d\r\n"
-        "PCVolumeLight=%d\r\n"
-        "PCReflection=%d\r\n"
-        "PCSSSS=%d\r\n"
-        "PCDOF=%d\r\n"
-        "PCLensDistortion=%d\r\n"
-        "PCFilmGrainNoise=1\r\n"
-        "PCContactShadow=%d\r\n"
-        "PCParticleLight=%d\r\n"
-        "PCGIReflection=0\r\n"
-        "PCRaytracingReflection=0\r\n"
-        "PCFidelityFXResolution=%d\r\n"
-        "PCRaytracingAO=0\r\n"
-        "[Display]\r\n"
-        "HDRmode=0\r\n",
-        sw, sh, "VARIABLE",
-        res_idx, fr, rmethod, tex, samp, mesh, aa, shd, ao, flare, vol, refl, ssss, dof, lens, cshd, part, fsr);
-    fclose(f);
-    mf = fopen(mp, "wb");
-    if (mf) { fputs(want_sig, mf); fclose(mf); }
-    w64_log("[android] wrote sottr_config.ini (DX11 Borderless %dx%d, preset=%s, %d fps, rmethod=%d, fsr=%d, tex=%d, low_ram=%d)",
-            sw, sh, preset ? preset : "balanced", fps_cap, rmethod, fsr, tex, low_ram);
-}
+/* No game INI is seeded: the deleted RE2-inherited seeder wrote RE
+ * Engine keys SOTTR never reads (its graphics live in the Crystal
+ * Dynamics registry, sottr_reg_defaults/sottr_apply_gfx_switches).
+ * Boot needs no overlay INI, marker file or W64_PERF_LIGHT/HP_SOTTR_*
+ * env; game_overlay itself is the runtime's, untouched. */
 
 __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
 {
@@ -819,11 +754,10 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
      * dxvk.conf, not a DXVK shader cache, and on-disk shader
      * reuse is the Vulkan driver's cache only (Mesa shared dir
      * below; System driver manages its own).
-     * DXVK_LOG_LEVEL=info TEMPORARY, for the first device tests:
-     * device compatibility ("Found device" / "Skipping: <reason>",
-     * src/dxvk/dxvk_device_filter.cpp) is Logger::info in 2.7.1
-     * and must be in the exported log; hp_dxvk_log forwards info+.
-     * Drop it back to errors-only once 2.7.1 is device-proven.
+     * DXVK_LOG_LEVEL=none (Java sets it pre-load; non-overwrite here):
+     * routine backend spam off, presenter proof lines are stderr.
+     * Cost: DXVK-internal info/warn (Skipping:, pipeline-library)
+     * is suppressed; debug.sottrrecomp.env can set it back.
      * Cache switch, partial: only the Mesa cache size below.
      * Async switch, partial: upstream compiler workers always run
      * (src/dxvk/dxvk_pipemanager.cpp startWorkers); dxvk.conf maps
@@ -835,7 +769,7 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
      * into dxvk.conf below, so they do not depend on 2.7.1's
      * built-in profile regex matching this path. */
     setenv("DXVK_LOG_PATH", w64_userdir, 0);
-    setenv("DXVK_LOG_LEVEL", "info", 0); /* TEMPORARY: first 2.7.1 device tests, see above */
+    setenv("DXVK_LOG_LEVEL", "none", 0); /* routine spam off, see above */
     setenv("SOTTR_DXVK_EXE_PATH", "SOTTR/SOTTR.exe", 0);
     if (perf_on("W64_PERF_CACHE"))
         setenv("MESA_SHADER_CACHE_MAX_SIZE", "512M", 0);
@@ -861,19 +795,16 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
          * log: two launches, only the second one's marker survived). */
         if (freopen(errp, "a", stderr)) setvbuf(stderr, NULL, _IOLBF, 0);
     }
-    /* Visible build/feature marker in stderr.log: proves what env the game
-     * process actually received (2026-12-13 ZeroFG crash log had no
-     * SOTTRZeroFG line, so hook-vs-env could not be separated). */
-    fprintf(stderr, "===== launch =====\n[SOTTRZeroFG] SDL_main start SOTTR_ZEROFG=%s\n"
-                    "[input] sottr-y-map-fix-v1 hw-y=xinput-only touch-y=xinput-only other-mirrors=kept\n",
-            getenv("SOTTR_ZEROFG") ? getenv("SOTTR_ZEROFG") : "<unset>");
+    fprintf(stderr, "===== launch =====
+[WinFG] SDL_main start SOTTR_WINFG=%s SOTTR_UPSCALE=%s SOTTR_SURFACE_SIZE=%s
+"
+                    "[input] sottr-y-map-fix-v1 hw-y=xinput-only touch-y=xinput-only other-mirrors=kept
+",
+            getenv("SOTTR_WINFG") ? getenv("SOTTR_WINFG") : "<unset>",
+            getenv("SOTTR_UPSCALE") ? getenv("SOTTR_UPSCALE") : "<unset>",
+            getenv("SOTTR_SURFACE_SIZE") ? getenv("SOTTR_SURFACE_SIZE") : "<unset>");
     fflush(stderr);
-    /* Runtime w64_log drops verbose unless W64_LOG=1; ZeroFG ready /
-     * generated summary lines stay on the error channel. DXVK itself
-     * is DXVK_LOG_LEVEL=info + info floor on this branch, temporary
-     * until 2.7.1 is device-proven (above) -- an unsupported driver
-     * must say "Skipping: <reason>" in the exported log, since there
-     * is no fallback backend to hide behind. */
+    /* Presenter proof lines (sparse) stay on stderr; DXVK spam off. */
     {
         static uint8_t altstack[1 << 16];
         stack_t ss = { .ss_sp = altstack, .ss_size = sizeof altstack };
@@ -893,21 +824,16 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     /* Append with separator instead of unlink: keep previous launch. */
     { FILE *lf = fopen(logp, "a"); if (lf) { fputs("===== launch =====\n", lf); fclose(lf); } }
     setenv("W64_LOGFILE", logp, 0);
-    { const char *z = getenv("SOTTR_ZEROFG");
-      if (z && (z[0] == '2' || z[0] == '3' || z[0] == '4')) {
-        extern void sottr_zerofg_reset(void);
-        sottr_zerofg_reset();
-      } }
     if (getenv("W64_TRACE")) w64_trace = atoi(getenv("W64_TRACE"));
     { extern int g_eh_trace; if (getenv("W64_EH_TRACE")) g_eh_trace = 1; }
     if (chdir(w64_gamedir)) {}
 
     /* Load selected Vulkan driver (Auto Adreno-6xx Turnip / System / Custom user .zip/.so) BEFORE DXVK init. */
     const char *vk_tmp = getenv("SOTTR_VK_TEMP_DIR");
-    /* Wire both DXVK 2.7.1 libraries (host table, COM ranges, ZeroFG
+    /* Wire both DXVK 2.7.1 libraries (host table, COM ranges, Win-FG
      * GIPA trampoline over the system loader) BEFORE driver selection:
      * a proven custom driver then only swaps the raw entry under the
-     * trampoline, and a failed probe leaves System + ZeroFG wired.
+     * trampoline, and a failed probe leaves System + Win-FG wired.
      * No DXVK Vulkan call runs during init. */
     sottr_dxvk_modern_init();
     sottrLoadCustomVulkanDriver(vk_tmp ? vk_tmp : w64_userdir);
@@ -941,7 +867,7 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
                 || (sottrGetDetectedGpu() && strcasestr(sottrGetDetectedGpu(), "panvk"));
     if (is_panvk) {
         setenv("SOTTR_PANVK", "1", 1);
-        w64_log("[diag] PanVK detected: capping VRAM budget to 1536 MiB, low-RAM textures (no dxvk.maxChunkSize option in 2.7.1)");
+        w64_log("[diag] PanVK detected: capping VRAM budget to 1536 MiB, (no dxvk.maxChunkSize option in 2.7.1)");
     }
 
     int sottr_conf_written = 0;
@@ -1035,7 +961,6 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     setenv("W64_SCREEN", scr, 1);
     { extern void sottr_reg_defaults(void); sottr_reg_defaults(); }
     { extern void sottr_apply_gfx_switches(void); sottr_apply_gfx_switches(); }
-    seed_sottr_config(w64_userdir, g_sw, g_sh, fps_cap, preset);
     { extern void w64_seed_profile(void); w64_seed_profile(); }
     /* saves=private-v1 + remote-storage-snapshot-v1: prewarm the saves
      * snapshot off-thread long before Continue/New Game is reachable. */
@@ -1078,6 +1003,10 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
         switch (e.type) {
         case SDL_EVENT_KEY_DOWN: case SDL_EVENT_KEY_UP:
             key(&e.key);
+            break;
+        case SDL_EVENT_MOUSE_MOTION: case SDL_EVENT_MOUSE_BUTTON_DOWN:
+        case SDL_EVENT_MOUSE_BUTTON_UP: case SDL_EVENT_MOUSE_WHEEL:
+            mouse_event(&e);
             break;
         case SDL_EVENT_GAMEPAD_ADDED: case SDL_EVENT_GAMEPAD_REMOVED: case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
         case SDL_EVENT_GAMEPAD_BUTTON_UP: case SDL_EVENT_GAMEPAD_AXIS_MOTION:

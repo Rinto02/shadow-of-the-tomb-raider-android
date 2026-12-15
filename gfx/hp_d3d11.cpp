@@ -638,7 +638,7 @@ extern "C" int32_t hp_d3d11_create_device(void* adapter, uint32_t driver, uint32
             w64_log_error("[dxvk] host dev build backend=dxvk-native-1.9 state-cache-path=%s",
                           getenv("DXVK_STATE_CACHE_PATH") ? getenv("DXVK_STATE_CACHE_PATH") : "(unset)");
 #else
-            w64_log_error("[dxvk] dxvk-only-v2 DXVK 2.7.1 backend=dxvk-2.7.1 zerofg-gipa=1 cache=dxvk271 cache-namespace=%s DXVK_LOG_LEVEL=%s",
+            w64_log_error("[dxvk] dxvk-only-v2 DXVK 2.7.1 backend=dxvk-2.7.1 winfg-gipa=1 cache=dxvk271 cache-namespace=%s DXVK_LOG_LEVEL=%s",
                           getenv("SOTTR_DXVK_CACHE_DIR") ? getenv("SOTTR_DXVK_CACHE_DIR") : "(unset)",
                           getenv("DXVK_LOG_LEVEL") ? getenv("DXVK_LOG_LEVEL") : "(unset)");
 #endif
@@ -835,7 +835,13 @@ extern "C" int32_t hp_native_present(int kind, void* self, uint64_t fn, uint32_t
     static unsigned long n, bad;
     n++;
     __atomic_store_n(&g_frame, n, __ATOMIC_RELAXED);
-    if (!(flags & DXGI_PRESENT_TEST)) {
+    // hud-honest-v1: count ONLY a present DXVK actually submitted
+    // (S_OK = image acquired + blit/present queued in 2.7.1
+    // PresentImage). CI124 counted every non-TEST guest Present call
+    // whatever the HRESULT, so occluded/E_FAIL/device-reset calls
+    // inflated the HUD. WSI isOccluded/isMinimized are always false,
+    // so S_OK is exact; a hang stops the counter and age grows.
+    if (hr == S_OK && !(flags & DXGI_PRESENT_TEST)) {
         uint64_t now_ns = mono_ns();
         uint64_t prev_ns = g_hud_last_ns.exchange(now_ns, std::memory_order_relaxed);
         if (prev_ns && now_ns > prev_ns) {

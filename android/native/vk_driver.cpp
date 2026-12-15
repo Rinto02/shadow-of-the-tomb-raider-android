@@ -159,8 +159,8 @@ static bool isTurnipAutoGpu(const std::string& raw, uint32_t vendorId, uint32_t 
     if (pos >= lower.size()) return false;
     if (lower[pos] == '6') return true; // Adreno 6xx: always Auto-Turnip
     /* Adreno 7xx shipping legacy Vulkan < 1.3 (e.g. Samsung Tab S8 / S22 Adreno 730 on Qualcomm
-     * 512.615.98 Vulkan 1.1.128) suffers severe RE Engine post-process corruption on stock driver;
-     * bundled Mesa Turnip provides Vulkan 1.4+ and clean rendering. Adreno 7xx >= 1.3 and 8xx
+     * 512.615.98 Vulkan 1.1.128) inherited Auto-Turnip heuristic (SOTTR-unproven);
+     * bundled Mesa Turnip provides newer Vulkan. Adreno 7xx >= 1.3 and 8xx
      * (e.g. Odin 3 Adreno 830) stay on System Vulkan. */
     if (lower[pos] == '7' && sysApiVersion > 0 && sysApiVersion < VK_MAKE_API_VERSION(0, 1, 3, 0))
         return true;

@@ -18,7 +18,7 @@ std::atomic<void*> g_gipa{nullptr};
 // survives --gc-sections and is checkable in the shipped .so.
 const char kMarker[] =
     "dxvk-only-v2 DXVK 2.7.1 (c3dd74b) android-wsi=1 gipa-hook=1 "
-    "zerofg-gipa=1 waitable=guest suboptimal=ok surface-gen=1";
+    "winfg-gipa=1 waitable=guest suboptimal=ok surface-gen=1";
 }  // namespace
 
 extern "C" {

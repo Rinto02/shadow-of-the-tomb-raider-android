@@ -5,7 +5,7 @@
 // Upstream DXVK statically links its core (util/wsi/dxvk) into EACH
 // shared library, so there are two copies of the WSI driver, the
 // Vulkan loader and the logger in the process. libmain therefore
-// registers this table (and the ZeroFG vkGetInstanceProcAddr
+// registers this table (and the Win-FG vkGetInstanceProcAddr
 // trampoline) into both libraries separately, by dlsym
 // on each already-loaded DT_NEEDED library
 // (gfx/dxvk_modern/hp_platform.cpp). All mutable platform state

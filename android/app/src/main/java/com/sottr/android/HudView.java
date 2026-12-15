@@ -26,6 +26,13 @@ import java.util.Locale;
  * has been presented for >1s, so a hang is visible.
  * GPU% comes from the native KGSL memstore sampler (sysfs is blocked on
  * the test device); sysfs is only a fallback.
+ * hud-honest-v1: FPS is ONLY the delta of the native present counter
+ * (nativeHudStats[0], game DXGI presents) over a rolling 1 s window --
+ * never the FPS cap, refresh rate, vsync/Choreographer, pacer loops or
+ * arithmetic. Win-FG shows measured input [4] and measured successful
+ * downstream output [5] from the SAME window (state [6]==2), never
+ * input x2. No present for >1 s = 0, no stale value. CPU = /proc/self
+ * ticks, GPU = KGSL busy samples or --, BAT = real battery temp or --.
  */
 public class HudView extends View {
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -36,6 +43,9 @@ public class HudView extends View {
 
     private double fps = 0;
     private boolean hung = true;
+    private boolean fgActive = false;
+    private double fgInFps = 0, fgOutFps = 0;
+    private final java.util.ArrayDeque<long[]> samples = new java.util.ArrayDeque<>(); // {ms,presents,in,out}
     private int cpuPct = -1, gpuPct = -1;
     private float battTemp = -1;
 
@@ -79,7 +89,7 @@ public class HudView extends View {
 
     @Override protected void onMeasure(int wSpec, int hSpec) {
         // Fixed template widths so the pill does not jitter as digits change.
-        setMeasuredDimension((int) dp(compact ? 56 : 198), (int) dp(19));
+        setMeasuredDimension((int) dp(fgActive ? (compact ? 88 : 230) : (compact ? 56 : 198)), (int) dp(19));
     }
 
     private void update() {
@@ -90,12 +100,28 @@ public class HudView extends View {
         long ageMs = (st != null && st.length >= 3) ? st[2] : -1;
         int nativeGpu = (st != null && st.length >= 4) ? (int) st[3] : -1;
 
-        fps = 0;
-        if (lastPresents >= 0 && now > lastPollMs && presents > lastPresents) {
-            fps = (presents - lastPresents) * 1000.0 / (now - lastPollMs);
+        hung = presents == 0 || ageMs < 0 || ageMs > 1000;
+        boolean wasActive = fgActive;
+        fgActive = st != null && st.length >= 7 && st[6] == 2;
+        samples.addLast(new long[]{now, presents,
+                fgActive ? st[4] : 0, fgActive ? st[5] : 0});
+        while (samples.size() > 2) {
+            java.util.Iterator<long[]> it = samples.iterator();
+            it.next();
+            if (it.next()[0] <= now - 1000) samples.removeFirst(); else break;
         }
-        hung = presents == 0 || ageMs > 1000;
-        if (hung) fps = 0;
+        long[] base = samples.peekFirst();
+        double dt = base != null ? (now - base[0]) / 1000.0 : 0;
+        fps = 0; fgInFps = 0; fgOutFps = 0;
+        if (!hung && dt >= 0.4 && presents >= base[1]) {
+            fps = (presents - base[1]) / dt;
+            if (fgActive && st[4] >= base[2] && st[5] >= base[3] && base[2] > 0) {
+                fgInFps = (st[4] - base[2]) / dt;
+                fgOutFps = (st[5] - base[3]) / dt;
+            }
+        }
+        if (hung) samples.clear();
+        if (fgActive != wasActive) { samples.clear(); requestLayout(); }
 
         updateCpu(now);
         gpuPct = nativeGpu >= 0 ? nativeGpu : readGpuSysfs();
@@ -121,9 +147,28 @@ public class HudView extends View {
         // FPS (red when hung)
         paint.setTextSize(dp(11));
         paint.setColor(hung ? Color.rgb(255, 82, 82) : Color.WHITE);
-        String fpsStr = String.format(Locale.US, "%.0f", Math.min(999, fps));
-        c.drawText(fpsStr, x, mid + dp(3.8f), paint);
-        x += paint.measureText(fpsStr) + dp(3);
+        if (fgActive) {
+            String inStr = String.format(Locale.US, "%.0f", Math.min(999, fgInFps));
+            c.drawText(inStr, x, mid + dp(3.8f), paint);
+            x += paint.measureText(inStr) + dp(3);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(dp(1.2f));
+            paint.setColor(Color.rgb(255, 190, 82));
+            float aw = dp(9);
+            c.drawLine(x, mid, x + aw, mid, paint);
+            c.drawLine(x + aw - dp(3.5f), mid - dp(3), x + aw, mid, paint);
+            c.drawLine(x + aw - dp(3.5f), mid + dp(3), x + aw, mid, paint);
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(hung ? Color.rgb(255, 82, 82) : Color.WHITE);
+            x += aw + dp(3);
+            String outStr = String.format(Locale.US, "%.0f", Math.min(999, fgOutFps));
+            c.drawText(outStr, x, mid + dp(3.8f), paint);
+            x += paint.measureText(outStr) + dp(3);
+        } else {
+            String fpsStr = String.format(Locale.US, "%.0f", Math.min(999, fps));
+            c.drawText(fpsStr, x, mid + dp(3.8f), paint);
+            x += paint.measureText(fpsStr) + dp(3);
+        }
         paint.setTextSize(dp(7));
         paint.setColor(Color.rgb(140, 220, 252));
         c.drawText("FPS", x, mid + dp(3), paint);

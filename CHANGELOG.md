@@ -1,5 +1,9 @@
 # Changelog
 
+## modern-dxvk test (unreleased) — ROTTR improvements on DXVK 2.7.1
+
+- Only DXVK 2.7.1. Fake RE Engine INI preset deleted; real SOTTR registry Low/Balanced/High, TAA/AA, Motion Blur/DOF, individual switches, real pixel resolutions, 30/60/90/120, Win-FG x2 (ZeroFG removed), SGSR1/FSR1+Sharpen, Language, mouse, heavy pad rumble, honest measured HUD. Device-unproven test build, no release.
+
 ## v1.1.0 (2026-12-15) — on-device precompiled AOT only
 
 Major changes. **Bring your own game:** the clean APK contains no game files. You need your own legal PC Steam copy (`SOTTR.exe` + `.tiger` files) and import it in the launcher. No game files, AOT cache, or saves are included or shared. First launch precompiles on your phone and takes a while (phone will get warm — keep it plugged in, with free storage and RAM); later launches load from cache. Cold shader/pipeline caches can still make the very first gameplay session load textures slowly; that is first-time only, and this release does not claim a texture/cache fix.

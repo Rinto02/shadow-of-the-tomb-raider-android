@@ -30,10 +30,9 @@
 # Deliberately NOT ported from the SOTTR 1.9 patch set
 # (gfx/dxvk/prepare.py): the GPU profiler, TBDR render-pass
 # patches and async pipeline compile (2.7.1 has upstream compiler
-# workers). ZeroFG is NOT in here:
-# libmain registers its vkGetInstanceProcAddr wrapper through the
-# loader hook below (zerofg-gipa=1), exactly as 1.9 routes through
-# sottr_zerofg_gipa().
+# workers). Win-FG/upscale presenter is NOT in here: libmain registers
+# its vkGetInstanceProcAddr wrapper through the loader hook below
+# (winfg-gipa=1); only the upscale-v1 1:1 top-left rect patch is.
 #
 # Usage: sh tools/build_dxvk_android.sh [dxvk_src] [ndk_dir]
 # The fetched tree is reset to the pinned commit first, so a cached
@@ -172,10 +171,10 @@ patch("src/vulkan/vulkan_loader.cpp",
       "  static std::pair<HMODULE, PFN_vkGetInstanceProcAddr> loadVulkanLibrary() {\n"
       "    // SOTTR: System/Turnip/custom selection is libmain's\n"
       "    // (vk_driver.cpp), and libmain may wrap the result in the\n"
-      "    // ZeroFG presenter. A registered entry point is that\n"
+      "    // Win-FG presenter. A registered entry point is that\n"
       "    // driver/wrapper; unset means upstream libvulkan.so.\n"
       "    if (void* gipa = sottr_dxvk_instance_proc_addr()) {\n"
-      "      Logger::info(\"Vulkan: Using host-registered vkGetInstanceProcAddr (driver+zerofg-gipa=1)\");\n"
+      "      Logger::info(\"Vulkan: Using host-registered vkGetInstanceProcAddr (driver+winfg-gipa=1)\");\n"
       "      return std::make_pair(HMODULE(nullptr),\n"
       "        reinterpret_cast<PFN_vkGetInstanceProcAddr>(gipa));\n"
       "    }\n")
@@ -473,6 +472,55 @@ patch("src/util/util_singleton.h",
       "      m_object = new T(constantArgs...);\n"
       "    m_useCount++;\n")
 
+# ---- upscale-v1: 1:1 top-left present rect (2.7.1 shape) ------------
+# ROTTR 3.2.1 had ComputeDstPresentRect; pinned 2.7.1 does NOT - its
+# D3D11SwapChain::PresentImage calls cBlitter->present(ctx, cBackBuffer
+# /*Vulkan swapchain image*/, VkRect2D(), cSwapImage /*game back
+# buffer*/, VkRect2D()) and an empty rect means the full image (bilinear
+# stretch). Same architecture: panel-sized surface/swapchain, internal
+# game, explicit internal dst rect, actual back-buffer extent published
+# as SOTTR_UPSCALE_SRC for gfx/winfg/winfg_presenter.cpp. Off, or src
+# larger than the panel image, returns the stock empty rect and
+# publishes nothing (presenter then passes the frame through). Proof
+# goes to stderr once per size, not Logger: DXVK_LOG_LEVEL=none.
+patch("src/d3d11/d3d11_swapchain.cpp",
+      '#include "d3d11_swapchain.h"\n',
+      '#include "d3d11_swapchain.h"\n\n#include <cstdio>\n#include <cstdlib>\n#include <cstring>\n')
+patch("src/d3d11/d3d11_swapchain.cpp",
+      "\nnamespace dxvk {\n",
+      "\n"
+      "static VkRect2D SottrUpscaleDstRect(uint32_t w, uint32_t h, uint32_t dw, uint32_t dh) {\n"
+      "  const char* up = std::getenv(\"SOTTR_UPSCALE\");\n"
+      "  if (!up || (std::strcmp(up, \"sgsr1\") && std::strcmp(up, \"fsr1\")))\n"
+      "    return VkRect2D();  // stock: full swapchain image\n"
+      "  if (!w || !h || w > dw || h > dh)\n"
+      "    return VkRect2D();  // never a rect the panel image cannot hold\n"
+      "  static uint32_t lastW = 0, lastH = 0;\n"
+      "  if (w != lastW || h != lastH) {\n"
+      "    lastW = w; lastH = h;\n"
+      "    char buf[32];\n"
+      "    std::snprintf(buf, sizeof(buf), \"%ux%u\", w, h);\n"
+      "    setenv(\"SOTTR_UPSCALE_SRC\", buf, 1);\n"
+      "    std::fprintf(stderr, \"[dxvk] upscale-v1 dxvk271 1:1 top-left src=%ux%u dst=%ux%u mode=%s\\n\", w, h, dw, dh, up);\n"
+      "    std::fflush(stderr);\n"
+      "  }\n"
+      "  VkRect2D rect = VkRect2D();\n"
+      "  rect.extent = { w, h };\n"
+      "  return rect;\n"
+      "}\n\n"
+      "namespace dxvk {\n")
+patch("src/d3d11/d3d11_swapchain.cpp",
+      "      cBlitter->present(contextObjects,\n"
+      "        cBackBuffer, VkRect2D(),\n"
+      "        cSwapImage, VkRect2D());\n",
+      "      cBlitter->present(contextObjects,\n"
+      "        cBackBuffer, SottrUpscaleDstRect(\n"
+      "          cSwapImage->image()->info().extent.width,\n"
+      "          cSwapImage->image()->info().extent.height,\n"
+      "          cBackBuffer->image()->info().extent.width,\n"
+      "          cBackBuffer->image()->info().extent.height),\n"
+      "        cSwapImage, VkRect2D());\n")
+
 print("DXVK 2.7.1 Android patches applied")
 PY
 
@@ -548,6 +596,9 @@ strings "$DEST/libdxvk_d3d11.so" | grep -q "dxvk-modern-v3 shared Vulkan device 
 strings "$DEST/libdxvk_dxgi.so" | grep -q "dxvk-modern-v3 shared Vulkan device created call="
 strings "$DEST/libdxvk_d3d11.so" | grep -q "dxvk-only-v2 pipeline-library khr="
 strings "$DEST/libdxvk_d3d11.so" | grep -q "dxvk-modern-v5 present-alpha=forced-1 swapchain-format="
-strings "$DEST/libdxvk_d3d11.so" | grep -q "zerofg-gipa=1"
+strings "$DEST/libdxvk_d3d11.so" | grep -q "winfg-gipa=1"
+strings "$DEST/libdxvk_d3d11.so" | grep -q "upscale-v1 dxvk271 1:1 top-left src="
+strings "$DEST/libdxvk_d3d11.so" | grep -q "SOTTR_UPSCALE_SRC"
+! strings "$DEST/libdxvk_d3d11.so" | grep -qi "zerofg"
 ls -lh "$DEST"
 echo "DXVK 2.7.1 Android ARM64 build OK (dxvk-only-v2, the only Android backend, dxvk-modern-v3/v5/v6 + pipeline-library-optional in these libraries; COM ranges live in libmain)"

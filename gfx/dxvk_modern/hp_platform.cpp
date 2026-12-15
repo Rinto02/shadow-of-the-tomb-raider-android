@@ -11,7 +11,7 @@
 // libraries read this state through the SottrDxvkHost callback
 // table (sottr_dxvk_host.h), registered into BOTH libdxvk_dxgi.so
 // and libdxvk_d3d11.so because upstream statically links its core
-// into each. Both libraries also get the same ZeroFG
+// into each. Both libraries also get the same Win-FG
 // vkGetInstanceProcAddr trampoline below (the SOTTR addition over
 // the ROTTR original, which forwarded a custom driver entry point
 // directly and left System to upstream libvulkan.so loading).
@@ -22,6 +22,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <dlfcn.h>
 #include <mutex>
@@ -42,23 +43,23 @@ void D3D11CreateDevice(void);
 void CreateDXGIFactory1(void);
 }
 
-// ---- ZeroFG GIPA trampoline ---------------------------------------
-// gfx/dxvk/zerofg_presenter.cpp, compiled into libmain for the
-// 2.7.1 backend as well (CMake), checked signature on Android:
-//   extern "C" PFN_vkVoidFunction sottr_zerofg_gipa(
+// ---- Win-FG GIPA trampoline ---------------------------------------
+// gfx/winfg/winfg_presenter.cpp, compiled into libmain (CMake),
+// checked signature on Android:
+//   extern "C" PFN_vkVoidFunction sottr_winfg_gipa(
 //       void* real_gipa, VkInstance inst, const char* name);
 // PFN_vkVoidFunction is void (*)() and VkInstance a dispatchable
 // handle pointer, so the opaque spelling below is the same ABI
 // without dragging Vulkan headers into this file. This is exactly
 // the hook gfx/dxvk/prepare.py installs in DXVK 1.9 (sottrGipa over
 // GetInstanceProcAddrRaw); Off is a pure pass-through inside
-// sottr_zerofg_gipa itself.
+// sottr_winfg_gipa itself.
 using VkVoidFn = void (*)();
-extern "C" VkVoidFn sottr_zerofg_gipa(void* real_gipa, void* inst,
+extern "C" VkVoidFn sottr_winfg_gipa(void* real_gipa, void* inst,
                                       const char* name);
 // System loader entry (libmain links libvulkan): the raw default,
 // so a System/Auto fallback inside the 2.7.1 library still goes
-// through ZeroFG instead of upstream loading bypassing it.
+// through Win-FG instead of upstream loading bypassing it.
 extern "C" VkVoidFn vkGetInstanceProcAddr(void* inst, const char* name);
 
 namespace {
@@ -77,6 +78,18 @@ bool g_paused = false, g_presenting = false;
 bool target_now() {
   std::lock_guard<std::mutex> l(g_mu);
   return g_window != nullptr;
+}
+// upscale-v1: only the surface geometry is panel-sized. Java sets
+// SOTTR_SURFACE_SIZE only when an upscaler is on and render < panel;
+// game screen, DXGI modes and window size stay internal. Off/unset
+// is the exact stock behaviour.
+bool surface_size(uint32_t* w, uint32_t* h) {
+  const char* e = std::getenv("SOTTR_SURFACE_SIZE");
+  unsigned sw = 0, sh = 0;
+  if (!e || std::sscanf(e, "%ux%u", &sw, &sh) != 2 || !sw || !sh)
+    return false;
+  *w = sw; *h = sh;
+  return true;
 }
 void notify_gate() {
   std::lock_guard<std::mutex> l(g_gate_mu);
@@ -112,8 +125,10 @@ void hp_wsi_set_screen(uint32_t w, uint32_t h) {
   g_screen_w = w;
   g_screen_h = h;
   g_screen_fixed = true;
+  uint32_t gw = w, gh = h;
+  surface_size(&gw, &gh);  // upscale-v1 panel surface, internal screen
   if (g_window)
-    ANativeWindow_setBuffersGeometry(g_window, (int32_t)w, (int32_t)h, 0);
+    ANativeWindow_setBuffersGeometry(g_window, (int32_t)gw, (int32_t)gh, 0);
 }
 void* hp_wsi_set_window(ANativeWindow* window) {
   {
@@ -121,9 +136,11 @@ void* hp_wsi_set_window(ANativeWindow* window) {
     if (window == g_window) return g_handle;
     if (window) {
       ANativeWindow_acquire(window);
-      if (g_screen_fixed)
-        ANativeWindow_setBuffersGeometry(window, (int32_t)g_screen_w,
-                                         (int32_t)g_screen_h, 0);
+      if (g_screen_fixed) {
+        uint32_t gw = g_screen_w, gh = g_screen_h;
+        surface_size(&gw, &gh);
+        ANativeWindow_setBuffersGeometry(window, (int32_t)gw, (int32_t)gh, 0);
+      }
       else {
         g_screen_w = (uint32_t)ANativeWindow_getWidth(window);
         g_screen_h = (uint32_t)ANativeWindow_getHeight(window);
@@ -186,8 +203,11 @@ void cb_window_size(uint32_t* w, uint32_t* h) {
 }
 int cb_resize(uint32_t w, uint32_t h) {
   std::lock_guard<std::mutex> l(g_mu);
+  // upscale-v1: DXVK asks internal; record it, keep panel geometry.
+  uint32_t gw = w, gh = h;
+  surface_size(&gw, &gh);
   if (g_window && ANativeWindow_setBuffersGeometry(
-                      g_window, (int32_t)w, (int32_t)h, 0) == 0) {
+                      g_window, (int32_t)gw, (int32_t)gh, 0) == 0) {
     g_buf_w = w;
     g_buf_h = h;
     return 1;
@@ -221,26 +241,26 @@ int g_init_done = 0;
 // Atomic because the trampoline is registered into both DXVK
 // libraries BEFORE driver selection (android_main.c), while the
 // swap happens after; no DXVK Vulkan call runs in between (init
-// only registers tables), so ZeroFG first captures the final raw.
+// only registers tables), so Win-FG first captures the final raw.
 //
 // Threading, checked against pinned 2.7.1 (c3dd74be6baec53786d4e064a572185b70347a17): the hook
 // needs no extra lock of its own. Presenter::acquireNextImage
 // (dxvk_presenter.cpp) waits on m_surfaceCond until
 // !m_presentPending before acquiring, and Presenter::presentImage
 // runs on the single dxvk-submit thread (dxvk_queue.cpp
-// submitCmdLists), where vkQueuePresentKHR -- i.e. the ZeroFG
-// wrap, including its extra non-blocking acquires and generated
+// submitCmdLists), where vkQueuePresentKHR -- i.e. the Win-FG
+// wrap, including its non-blocking spare acquire and generated
 // presents -- and DXVK's own immediate next-image acquire both
 // complete before m_presentPending is set false and the condition
-// notified. So a ZeroFG present can never race a DXVK acquire or
+// notified. So a Win-FG present can never race a DXVK acquire or
 // another present; the presenter's own state machine serialises
-// the hook (ZeroFG also holds its g.mu across the wrap). Device
+// the hook (the presenter also holds its g.mu across the wrap). Device
 // behaviour of frame generation on 2.7.1 is still unproven.
 std::atomic<void*> g_raw_gipa{
     reinterpret_cast<void*>(&vkGetInstanceProcAddr)};
 
-VkVoidFn zerofg_gipa_trampoline(void* inst, const char* name) {
-  return sottr_zerofg_gipa(g_raw_gipa.load(std::memory_order_acquire),
+VkVoidFn winfg_gipa_trampoline(void* inst, const char* name) {
+  return sottr_winfg_gipa(g_raw_gipa.load(std::memory_order_acquire),
                            inst, name);
 }
 
@@ -281,8 +301,8 @@ extern "C" void sottr_dxvk_modern_init(void) {
       // loader then uses it for System and custom drivers alike,
       // and dxvkAndroidSetInstanceProcAddr only swaps the raw
       // underneath. Same trampoline in both libraries, so the two
-      // static DXVK cores share one ZeroFG state in libmain.
-      lib.set_gipa(reinterpret_cast<void*>(&zerofg_gipa_trampoline));
+      // static DXVK cores share one Win-FG state in libmain.
+      lib.set_gipa(reinterpret_cast<void*>(&winfg_gipa_trampoline));
       lib.registered = 1;
       ok++;
     } else {
@@ -298,14 +318,14 @@ extern "C" void sottr_dxvk_modern_init(void) {
   }
   w64_log_error(
       "[dxvk] dxvk-only-v2 DXVK 2.7.1 libs-wired=%d/2 "
-      "zerofg-gipa=1 cache=dxvk271",
+      "winfg-gipa=1 cache=dxvk271",
       ok);
 }
 
 // android/native/vk_driver.cpp: custom/Turnip driver entry point.
 // Upstream DXVK's loader only tries libvulkan.so, so a proven
 // adrenotools vkGetInstanceProcAddr becomes the raw entry under
-// the ZeroFG trampoline both libraries already hold; System (or a
+// the Win-FG trampoline both libraries already hold; System (or a
 // failed custom probe) never calls this and the raw stays the
 // system vkGetInstanceProcAddr. Same symbol and contract as the
 // 1.9 prepare.py hook, so vk_driver.cpp is shared unchanged.
@@ -318,10 +338,10 @@ extern "C" void dxvkAndroidSetInstanceProcAddr(void* entry) {
     if (lib.set_gipa) {
       // Re-register the trampoline (idempotent): proves in the log
       // that both libraries resolve Vulkan through it, never raw.
-      lib.set_gipa(reinterpret_cast<void*>(&zerofg_gipa_trampoline));
+      lib.set_gipa(reinterpret_cast<void*>(&winfg_gipa_trampoline));
       n++;
     }
   w64_log_error("[dxvk] dxvk-only-v2 custom-driver gipa under "
-                "zerofg-gipa=1 trampoline in %d/2 libraries",
+                "winfg-gipa=1 trampoline in %d/2 libraries",
                 n);
 }
