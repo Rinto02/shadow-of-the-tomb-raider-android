@@ -513,7 +513,7 @@ meson setup "$BUILD" "$SRC" \
     -Denable_d3d9=false \
     -Dnative_sdl3=disabled \
     -Dnative_sdl2=disabled \
-    -Dnative_glfw=disabled \
+    -Dnative_glfw=disabled
 ninja -C "$BUILD" -j"${JOBS:-$(nproc)}"
 
 # --- Stage + verify --------------------------------------------------
