@@ -2,6 +2,8 @@
 
 This repository contains clean-room runtime, launcher, build tooling, and AOT-compiler glue code licensed under the MIT License (see `LICENSE`). It was forked from zwaetschge's MIT-licensed `resident-evil-2-android` Android recompilation runtime (Copyright (c) 2026 resident-evil-2-android contributors) and adapted for *Shadow of the Tomb Raider*. It contains **no** copyrighted game binaries or game assets.
 
+Performance note (v1.1.0): on-device precompiled AOT improved smoothness and FPS over Lazy JIT on the test phone — real gameplay sample 28 FPS with ZeroFG off (540p/low/60, System Vulkan), versus historical Lazy JIT gameplay/climbing screenshots at 18–26 FPS; different scenes/settings, sample only. Latest launcher screenshot: `docs/screenshots/12-v1.1.0-graphics-launcher.jpg`.
+
 Building the Android APK fetches and links the following open-source third-party projects:
 
 ## Cranelift (`cranelift-codegen`, `cranelift-frontend`)

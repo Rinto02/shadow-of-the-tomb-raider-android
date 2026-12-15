@@ -17,7 +17,7 @@ A native Android ARM64 port-in-progress of **Shadow of the Tomb Raider** (PC Ste
 ### Verified on device
 
 - **Device:** Redmi Turbo 4 Pro (Xiaomi 25053RT47C) · Snapdragon 8s Gen 4 (SM8735) · Adreno 825 · 12 GB RAM / 256 GB storage · Android 17 (API 37)
-- **AOT (CI #112, 2026-12-15):** 151,829 / 151,836 targets compiled and locked (`locked=1`), 7 bad/false targets isolated per target instead of crashing precompile, no AOT miss in gameplay; clean-cache startup also tested (cache cleared from Options, rebuilt, game started). Sample, not a guarantee for other phones: 540p/low/60, System Vulkan, ZeroFG off — 28 FPS gameplay screenshot, CPU 43%, GPU 97%, battery 39 °C. The GPU is the main limiter now; heat is still unresolved
+- **AOT (CI #112, 2026-12-15):** 151,829 / 151,836 targets compiled and locked (`locked=1`), 7 bad/false targets isolated per target instead of crashing precompile, no AOT miss in gameplay; clean-cache startup also tested (cache cleared from Options, rebuilt, game started). Sample, not a guarantee for other phones: 540p/low/60, System Vulkan, ZeroFG off — 28 FPS gameplay screenshot, CPU 43%, GPU 97%, battery 39 °C. The GPU is the main limiter now; heat is still unresolved. **FPS improvement (v1.1.0 AOT vs Lazy JIT, device-tested):** smoothness and FPS all improved on the test phone; real gameplay sample 28 FPS with ZeroFG off (540p/low/60, System Vulkan, CPU 43%, GPU 97%, battery 39 °C), above the historical Lazy JIT gameplay/climbing screenshots at 18–26 FPS. Scene and settings differ, so this is a device sample, not a guarantee for every phone.
 - **Saves/profile:** private app storage (`data/data`), migrated automatically from the old location. Note: uninstalling the app deletes these private saves; in-place updates keep them
 - **Physical Y fixed:** Y is gamepad-only, no duplicate Tab/map
 - **Frame generation:** ZeroFG (Off / x2 / x3 / x4, off by default, hy300leosquizz-ctrl, Apache-2.0) verified generating frames on device in v1.0.2 (log `sottr-log-20261213-153015`: `ZeroFG ready 960x448 format 37 x2`, 1201 generated @ 3694 presents, skipped 0; 30 FPS cap recommended, HUD FPS counts real frames only). Not yet re-verified in the AOT build
@@ -32,7 +32,15 @@ A native Android ARM64 port-in-progress of **Shadow of the Tomb Raider** (PC Ste
 
 Historical note: v1.0.3 and earlier really were Lazy JIT builds; old changelog/status entries that say so are historical, not current.
 
-## Screenshots — proof on device (2026-12-12)
+## Screenshots — proof on device
+
+### Latest: v1.1.0 eclipse Graphics launcher (2026-12-15)
+
+Real device screenshot from the v1.1.0 test (540p / Low / 60 FPS / ZeroFG x2 shown). The released build also adds the gold touch **← Back** button in Graphics, Controls, and Options.
+
+![v1.1.0 eclipse Graphics launcher](docs/screenshots/12-v1.1.0-graphics-launcher.jpg)
+
+### Historical gameplay proof (2026-12-12)
 
 **Test device: Redmi Turbo 4 Pro (Xiaomi 25053RT47C) · Snapdragon 8s Gen 4 (SM8735) · Adreno 825 · 12 GB RAM / 256 GB storage · Android 17 (API 37).**
 

@@ -17,7 +17,7 @@ Eine native Android-ARM64-Portierung von **Shadow of the Tomb Raider** (PC-Steam
 ### Auf dem Gerät verifiziert
 
 - **Gerät:** Redmi Turbo 4 Pro (Xiaomi 25053RT47C) · Snapdragon 8s Gen 4 (SM8735) · Adreno 825 · 12 GB RAM / 256 GB Speicher · Android 17 (API 37)
-- **AOT (CI #112, 15.12.2026):** 151.829 / 151.836 Ziele kompiliert und gesperrt (`locked=1`), 7 schlechte/falsche Ziele einzeln isoliert statt die Vorkompilierung abzustürzen, kein AOT-Miss im Gameplay; Start mit leerem Cache ebenfalls getestet (Cache in den Optionen geleert, neu aufgebaut, Spiel gestartet). Beispiel, keine Garantie für andere Handys: 540p/Niedrig/60, System-Vulkan, ZeroFG aus — 28-FPS-Gameplay-Screenshot, CPU 43 %, GPU 97 %, Akku 39 °C. Die GPU ist jetzt der Hauptbegrenzer; Hitze ist noch ungelöst
+- **AOT (CI #112, 15.12.2026):** 151.829 / 151.836 Ziele kompiliert und gesperrt (`locked=1`), 7 schlechte/falsche Ziele einzeln isoliert statt die Vorkompilierung abzustürzen, kein AOT-Miss im Gameplay; Start mit leerem Cache ebenfalls getestet (Cache in den Optionen geleert, neu aufgebaut, Spiel gestartet). Beispiel, keine Garantie für andere Handys: 540p/Niedrig/60, System-Vulkan, ZeroFG aus — 28-FPS-Gameplay-Screenshot, CPU 43 %, GPU 97 %, Akku 39 °C. Die GPU ist jetzt der Hauptbegrenzer; Hitze ist noch ungelöst. **FPS-Verbesserung (v1.1.0 AOT gegenüber Lazy JIT, auf dem Gerät getestet):** Smoothness und FPS haben sich auf dem Testhandy verbessert; echtes Gameplay-Beispiel 28 FPS mit ZeroFG aus (540p/Niedrig/60, System-Vulkan, CPU 43 %, GPU 97 %, Akku 39 °C), über den historischen Lazy-JIT-Gameplay-/Kletter-Screenshots mit 18–26 FPS. Szene und Einstellungen unterscheiden sich, daher ein Gerätebeispiel, keine Garantie für jedes Handy.
 - **Spielstände/Profil:** privater App-Speicher (`data/data`), automatisch vom alten Ort migriert. Achtung: Deinstallation löscht diese privaten Spielstände; In-Place-Updates behalten sie
 - **Physisches Y behoben:** Y ist nur Gamepad, kein doppeltes Tab/Karte
 - **Frame Generation:** ZeroFG (Aus / x2 / x3 / x4, standardmäßig aus, hy300leosquizz-ctrl, Apache-2.0) in v1.0.2 auf dem Gerät verifiziert (Log `sottr-log-20261213-153015`: `ZeroFG ready 960x448 format 37 x2`, 1201 generiert bei 3694 Presents, 0 übersprungen; 30-FPS-Cap empfohlen, HUD-FPS zählt nur echte Frames). Im AOT-Build noch nicht erneut verifiziert
@@ -32,7 +32,15 @@ Eine native Android-ARM64-Portierung von **Shadow of the Tomb Raider** (PC-Steam
 
 Historischer Hinweis: v1.0.3 und früher waren wirklich Lazy-JIT-Builds; alte Changelog-/Status-Einträge, die das sagen, sind historisch, nicht aktuell.
 
-## Screenshots — Beleg auf dem Gerät (2026-12-12)
+## Screenshots — Beleg auf dem Gerät
+
+### Neuester: v1.1.0 Eclipse-Grafik-Launcher (15.12.2026)
+
+Echter Geräte-Screenshot aus dem v1.1.0-Test (540p / Niedrig / 60 FPS / ZeroFG x2). Der veröffentlichte Build fügt außerdem den goldenen Touch-Button **← Zurück** in Grafik, Steuerung und Optionen hinzu.
+
+![v1.1.0 Eclipse-Grafik-Launcher](docs/screenshots/12-v1.1.0-graphics-launcher.jpg)
+
+### Historischer Gameplay-Beleg (2026-12-12)
 
 **Test device: Redmi Turbo 4 Pro (Xiaomi 25053RT47C) · Snapdragon 8s Gen 4 (SM8735) · Adreno 825 · 12 GB RAM / 256 GB storage · Android 17 (API 37).**
 

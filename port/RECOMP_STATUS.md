@@ -55,7 +55,7 @@ Last updated: **2026-12-15** (v1.1.0 released, on-device precompiled AOT only). 
 
 | Milestone | Status | Evidence |
 |---|---|---|
-| On-device precompiled AOT, locked, gameplay | PASS | CI #112: 151,829 / 151,836 targets, `locked=1`, fail 7 isolated per target, no AOT miss in gameplay; 540p/low/60 System Vulkan ZeroFG off sample 28 FPS, CPU 43%, GPU 97%, battery 39 °C (GPU-bound, heat unresolved) |
+| On-device precompiled AOT, locked, gameplay | PASS | CI #112: 151,829 / 151,836 targets, `locked=1`, fail 7 isolated per target, no AOT miss in gameplay; 540p/low/60 System Vulkan ZeroFG off sample 28 FPS, CPU 43%, GPU 97%, battery 39 °C (GPU-bound, heat unresolved). FPS improvement: smoothness/FPS improved over Lazy JIT; historical gameplay/climbing screenshots 18–26 FPS, different scenes/settings so sample only |
 | Clean-cache startup | PASS | Cache cleared from Options, rebuilt, game started (2026-12-15) |
 | No lazy JIT path in shipped code | PASS (source) | `w64_jit_init` precompiles+locks unconditionally before guest entry; execution lookup cache-only; `SOTTR_AOT_ONLY` escape hatch deleted; locked miss = loud named fatal in `core.c` |
 | Private saves (`data/data`) + migration | PASS (CI #112 gameplay) | Uninstall deletes private saves; updates keep them |
@@ -84,4 +84,4 @@ FPS/heat optimization first, then visual glitches, audio/long-session stability.
 
 Test device: **Redmi Turbo 4 Pro (Xiaomi 25053RT47C) · Snapdragon 8s Gen 4 (SM8735) · Adreno 825 · 12 GB RAM / 256 GB storage · Android 17 (API 37)**, v1.0 (`com.sottr.android`).
 
-Captures in [`docs/screenshots/`](../docs/screenshots/) (embedded in README.md): `01-launcher.jpg`, `02-main-menu-22fps.jpg`, `03-cutscene-24fps.jpg`, `04-cutscene-26fps.jpg`, `05-gameplay-24fps.jpg`, `06-gameplay-26fps.jpg`, `07-climb-22fps.jpg`, `08-axe-climb-22fps.jpg`, `09-rock-climb-18fps.jpg`, `10-town-16fps.jpg`, `11-town-26fps.jpg`. HUD shows live FPS/CPU/GPU/battery temperature in each shot.
+Captures in [`docs/screenshots/`](../docs/screenshots/) (embedded in README.md): `01-launcher.jpg`, `02-main-menu-22fps.jpg`, `03-cutscene-24fps.jpg`, `04-cutscene-26fps.jpg`, `05-gameplay-24fps.jpg`, `06-gameplay-26fps.jpg`, `07-climb-22fps.jpg`, `08-axe-climb-22fps.jpg`, `09-rock-climb-18fps.jpg`, `10-town-16fps.jpg`, `11-town-26fps.jpg`, plus latest v1.1.0 eclipse Graphics launcher `12-v1.1.0-graphics-launcher.jpg` (2026-12-15). HUD shows live FPS/CPU/GPU/battery temperature in each shot.
