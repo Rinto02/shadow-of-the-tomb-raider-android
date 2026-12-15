@@ -539,11 +539,9 @@ public class Launcher extends Activity {
         // line is unconditional. What actually loaded last launch
         // (driver mode, actual driver, shader-cache path) is in
         // last_diag.txt, appended below -- no probe file to go stale.
-        sb.append("DXVK Backend (selected): dxvk-only-v1 backend=dxvk-3.2.1 (libmain, every driver; no DXVK-Native fallback)
-");
+        sb.append("DXVK Backend (selected): dxvk-only-v1 backend=dxvk-3.2.1 (libmain, every driver; no DXVK-Native fallback)\n");
         if (cd != null) {
-            sb.append("Custom Vulkan Driver: ").append(cd.name).append(" (").append(cd.dirPath).append('/').append(cd.libName).append(")
-");
+            sb.append("Custom Vulkan Driver: ").append(cd.name).append(" (").append(cd.dirPath).append('/').append(cd.libName).append(")\n");
         }
         String lastDiag = readSmallFile(new File(userDir(this), "last_diag.txt"));
         if (!lastDiag.isEmpty()) {
