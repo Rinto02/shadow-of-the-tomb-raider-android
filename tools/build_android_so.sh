@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build libmain.so (dxvk-only-v1: DXVK 3.2.1 for every driver) +
+# Build libmain.so (dxvk-only-v2: DXVK 2.7.1 for every driver) +
 # libdxvk_*.so + libSDL3.so + libadrenotools hooks (+ bundled Mesa
 # Turnip) for arm64-v8a. tools/build_dxvk_android.sh must have staged
 # build/dxvk-modern/lib first (CMake fails loudly if it has not). No
@@ -41,7 +41,7 @@ if [ -d "$BD/adrenotools" ]; then
     [ -n "$SRC" ] && "$S" --strip-unneeded -o "$J/$h" "$SRC"
   done
 fi
-# Modern DXVK 3.2.1 shared libraries (DT_NEEDED from libmain; d3d10core
+# DXVK 2.7.1 shared libraries (DT_NEEDED from libmain; d3d10core
 # ships alongside, as upstream builds it). Missing = hard failure, never
 # an APK whose libmain cannot load.
 for h in libdxvk_dxgi.so libdxvk_d3d11.so libdxvk_d3d10core.so; do

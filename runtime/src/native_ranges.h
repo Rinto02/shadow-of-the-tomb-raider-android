@@ -9,7 +9,7 @@
  *
  * dxvk-modern-v2 (adapted from ROTTR): DXVK 1.9 was statically
  * linked into the game library, so a single own-image range
- * recognised every COM method and vtable. DXVK 3.2.1 is
+ * recognised every COM method and vtable. DXVK 2.7.1 is
  * libdxvk_dxgi.so + libdxvk_d3d11.so, and in ROTTR the single
  * range sent the first guest COM call (IDXGIFactory::EnumAdapters,
  * vtable+0x38) to "dispatch to unknown guest address" on device

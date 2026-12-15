@@ -2,7 +2,7 @@
 # Linux x86-64 Lazy JIT host build for Shadow of the Tomb Raider.
 # Host dev build is DXVK-Native 1.9 only (build/dxvk-host/libhp_dxvk.a);
 # shared code picks that path with !defined(__ANDROID__). The Android
-# APK is dxvk-only-v1 DXVK 3.2.1 (tools/build_dxvk_android.sh) and
+# APK is dxvk-only-v2 DXVK 2.7.1 (tools/build_dxvk_android.sh) and
 # builds none of this.
 set -e
 ROOT=$(cd "$(dirname "$0")/.." && pwd)

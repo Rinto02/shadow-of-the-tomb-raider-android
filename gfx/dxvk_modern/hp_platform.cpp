@@ -7,7 +7,7 @@
 // on every window change, a stable fake HWND token for the life of
 // the process, and a Present gate that waits while paused or
 // surface-less. What changed is only who consumes it: instead of
-// DXVK code statically linked into libmain, the DXVK 3.2.1 shared
+// DXVK code statically linked into libmain, the DXVK 2.7.1 shared
 // libraries read this state through the SottrDxvkHost callback
 // table (sottr_dxvk_host.h), registered into BOTH libdxvk_dxgi.so
 // and libdxvk_d3d11.so because upstream statically links its core
@@ -44,7 +44,7 @@ void CreateDXGIFactory1(void);
 
 // ---- ZeroFG GIPA trampoline ---------------------------------------
 // gfx/dxvk/zerofg_presenter.cpp, compiled into libmain for the
-// modern backend as well (CMake), checked signature on Android:
+// 2.7.1 backend as well (CMake), checked signature on Android:
 //   extern "C" PFN_vkVoidFunction sottr_zerofg_gipa(
 //       void* real_gipa, VkInstance inst, const char* name);
 // PFN_vkVoidFunction is void (*)() and VkInstance a dispatchable
@@ -57,7 +57,7 @@ using VkVoidFn = void (*)();
 extern "C" VkVoidFn sottr_zerofg_gipa(void* real_gipa, void* inst,
                                       const char* name);
 // System loader entry (libmain links libvulkan): the raw default,
-// so a System/Auto fallback inside the modern library still goes
+// so a System/Auto fallback inside the 2.7.1 library still goes
 // through ZeroFG instead of upstream loading bypassing it.
 extern "C" VkVoidFn vkGetInstanceProcAddr(void* inst, const char* name);
 
@@ -223,7 +223,7 @@ int g_init_done = 0;
 // swap happens after; no DXVK Vulkan call runs in between (init
 // only registers tables), so ZeroFG first captures the final raw.
 //
-// Threading, checked against pinned 3.2.1 (83247ae): the hook
+// Threading, checked against pinned 2.7.1 (c3dd74be6baec53786d4e064a572185b70347a17): the hook
 // needs no extra lock of its own. Presenter::acquireNextImage
 // (dxvk_presenter.cpp) waits on m_surfaceCond until
 // !m_presentPending before acquiring, and Presenter::presentImage
@@ -235,7 +235,7 @@ int g_init_done = 0;
 // notified. So a ZeroFG present can never race a DXVK acquire or
 // another present; the presenter's own state machine serialises
 // the hook (ZeroFG also holds its g.mu across the wrap). Device
-// behaviour of frame generation on 3.2.1 is still unproven.
+// behaviour of frame generation on 2.7.1 is still unproven.
 std::atomic<void*> g_raw_gipa{
     reinterpret_cast<void*>(&vkGetInstanceProcAddr)};
 
@@ -262,6 +262,9 @@ extern "C" void sottr_dxvk_modern_init(void) {
   // the guest COM bridge before anything can hand the guest a
   // DXVK interface pointer (ROTTR CI #36 crashed on the first one).
   w64_native_ranges_init();
+  // 2.7.1 src/wsi/wsi_platform.cpp: DXVK_WSI_DRIVER is required
+  // on non-Win32 and must name a compiled-in bootstrap; the
+  // Android WSI registers as "Android".
   setenv("DXVK_WSI_DRIVER", "Android", 0);
   int ok = 0;
   for (DxvkLib& lib : g_libs) {
@@ -287,15 +290,15 @@ extern "C" void sottr_dxvk_modern_init(void) {
       // window and DXVK would fail later with no named cause.
       const char* err = dlerror();
       w64_log_error(
-          "[dxvk] dxvk-modern-v1 FAILED to wire %s (handle=%p "
+          "[dxvk] dxvk-only-v2 FAILED to wire %s (handle=%p "
           "register=%p gipa=%p err=%s)",
           lib.name, h, (void*)reg, (void*)lib.set_gipa,
           err ? err : "?");
     }
   }
   w64_log_error(
-      "[dxvk] dxvk-modern-v1 DXVK 3.2.1 libs-wired=%d/2 "
-      "zerofg-gipa=1 cache=dxvk321",
+      "[dxvk] dxvk-only-v2 DXVK 2.7.1 libs-wired=%d/2 "
+      "zerofg-gipa=1 cache=dxvk271",
       ok);
 }
 
@@ -318,7 +321,7 @@ extern "C" void dxvkAndroidSetInstanceProcAddr(void* entry) {
       lib.set_gipa(reinterpret_cast<void*>(&zerofg_gipa_trampoline));
       n++;
     }
-  w64_log_error("[dxvk] dxvk-modern-v1 custom-driver gipa under "
+  w64_log_error("[dxvk] dxvk-only-v2 custom-driver gipa under "
                 "zerofg-gipa=1 trampoline in %d/2 libraries",
                 n);
 }

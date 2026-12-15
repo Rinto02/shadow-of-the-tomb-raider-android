@@ -27,8 +27,9 @@ extern "C" void w64_log_error(const char* fmt, ...);   // runtime/src/core.c, al
 
 static char g_vk_summary[256] = "Vulkan driver: System (default)";
 static char g_vk_gpu[128] = "unknown";
-/* dxvk-only-v1: the ACTUAL driver that will serve DXVK 3.2.1, for the
- * per-driver shader cache (android_main.c). "system" until a custom or
+/* dxvk-only-v2: the ACTUAL driver that will serve DXVK 2.7.1, for the
+ * per-driver dxvk271 cache namespace (android_main.c; 2.7.1
+ * itself has no on-disk DXVK shader/state cache). "system" until a custom or
  * bundled driver passes the adapter probe and is really installed, so
  * Auto, a missing bundled Turnip and every System-driver fallback all
  * cache under the driver that actually ran -- never the one selected. */
@@ -42,7 +43,7 @@ extern "C" const char* sottrGetVulkanDriverKey(void) { return g_vk_driver_key; }
  * so its directory name is already a stable, unique per-import id
  * (re-importing gets a fresh cache). Sanitised to a path component;
  * the same key the dual-era Java code produced for a normal import, so
- * an existing custom dxvk321 cache is found, not orphaned. */
+ * the same import keeps the same dxvk271 namespace. */
 static void setCustomDriverKey(const char* dir) {
     std::string d = dir ? dir : "";
     while (!d.empty() && d.back() == '/') d.pop_back();
@@ -227,12 +228,12 @@ extern "C" void sottrLoadCustomVulkanDriver(const char* tempDir) {
 
     void* h = adrenotools_open_libvulkan(RTLD_NOW, ADRENOTOOLS_DRIVER_CUSTOM,
         tempDir && *tempDir ? tempDir : nullptr, hooks.c_str(), drvDir.c_str(), drvLib.c_str(), nullptr, nullptr);
-    w64_log_error("[driver] dxvk-only-v1 driver-open=adrenotools driver=%s%s opened=%d",
+    w64_log_error("[driver] dxvk-only-v2 driver-open=adrenotools driver=%s%s opened=%d",
                   drvDir.c_str(), drvLib.c_str(), h != nullptr);
     if (!h && isCustom) {
         std::string fullPath = drvDir + drvLib;
         h = dlopen(fullPath.c_str(), RTLD_NOW | RTLD_LOCAL);
-        w64_log_error("[driver] dxvk-only-v1 driver-open=adrenotools-failed-direct-dlopen driver=%s opened=%d",
+        w64_log_error("[driver] dxvk-only-v2 driver-open=adrenotools-failed-direct-dlopen driver=%s opened=%d",
                       fullPath.c_str(), h != nullptr);
     }
     if (h) {

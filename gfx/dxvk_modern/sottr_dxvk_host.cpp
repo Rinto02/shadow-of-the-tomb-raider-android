@@ -1,5 +1,5 @@
 // sottr_dxvk_host.cpp - per-library host state for modern DXVK.
-// Copied into the fetched DXVK 3.2.1 tree as
+// Copied into the fetched DXVK 2.7.1 tree as
 // src/util/sottr_dxvk_host.cpp by tools/build_dxvk_android.sh, so
 // each DXVK shared library (dxgi, d3d11) gets its own copy, matching
 // upstream's static-core-per-library layout. libmain registers the
@@ -17,7 +17,7 @@ std::atomic<void*> g_gipa{nullptr};
 // Build identity, referenced from sottr_dxvk_register_host so it
 // survives --gc-sections and is checkable in the shipped .so.
 const char kMarker[] =
-    "dxvk-modern-v1 DXVK 3.2.1 (83247ae) android-wsi=1 gipa-hook=1 "
+    "dxvk-only-v2 DXVK 2.7.1 (c3dd74b) android-wsi=1 gipa-hook=1 "
     "zerofg-gipa=1 waitable=guest suboptimal=ok surface-gen=1";
 }  // namespace
 

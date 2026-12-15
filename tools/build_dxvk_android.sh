@@ -1,5 +1,5 @@
 #!/bin/sh
-# Cross-build modern DXVK v3.2.1 (pinned 83247ae) for Android
+# Cross-build DXVK v2.7.1 (pinned c3dd74b) for Android
 # ARM64 and stage its shared libraries into build/dxvk-modern/lib.
 #
 # Adapted from the ROTTR dual-dxvk-v1 script (same runtime family;
@@ -14,7 +14,7 @@
 #     only tries libvulkan.so)
 #   - logger -> runtime Download log
 #   - VK_SUBOPTIMAL_KHR treated as success (Android identity
-#     pre-transform presents SUBOPTIMAL every frame; 3.2.1 would
+#     pre-transform presents SUBOPTIMAL every frame; upstream would
 #     otherwise recreate the swapchain every frame)
 #   - surface-generation recreation after pause/resume
 #   - Win32 semaphore/event stubs -> guest handles (frame-latency
@@ -22,11 +22,14 @@
 #   - GetFrameStatistics SyncQPCTime on the guest 10 MHz QPC clock
 #   - no versioned sonames (Android APK libraries), 16-KiB pages
 #   - dxvk-modern-v6: VK_EXT_load_store_op_none accepted when the
-#     KHR name is absent, and the singleton retries after a
-#     throwing construction instead of returning null forever
+#     KHR name is absent (optional in 2.7.1), singleton retries
+#     after a throwing construction instead of returning null
+#   - dxvk-only-v2: VK_KHR_pipeline_library optional (System
+#     Qualcomm 825 has khrPipelineLibrary=0/GPL unsupported;
+#     graphics-library paths are GPL-gated, compute is normal)
 # Deliberately NOT ported from the SOTTR 1.9 patch set
 # (gfx/dxvk/prepare.py): the GPU profiler, TBDR render-pass
-# patches and async pipeline compile (3.2.1 has upstream compiler
+# patches and async pipeline compile (2.7.1 has upstream compiler
 # workers). ZeroFG is NOT in here:
 # libmain registers its vkGetInstanceProcAddr wrapper through the
 # loader hook below (zerofg-gipa=1), exactly as 1.9 routes through
@@ -37,11 +40,11 @@
 # third_party can never carry stale patches into a build.
 set -eu
 
-SRC="${1:-third_party/dxvk-3.2.1}"
+SRC="${1:-third_party/dxvk-2.7.1}"
 NDK="${2:-${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}}"
 ROOT="$(pwd)"
 API=29
-DXVK_COMMIT="83247ae03db742faee609d31619a86dcdbfe0a3e"
+DXVK_COMMIT="c3dd74be6baec53786d4e064a572185b70347a17"
 
 if [ -z "$NDK" ] || [ ! -d "$NDK/toolchains/llvm" ]; then
     echo "Android NDK not found (pass as arg 2 or set ANDROID_NDK_HOME)" >&2
@@ -111,10 +114,14 @@ patch("meson.build",
       "  dxvk_so_version = {'version': dxvk_abi_version + '.' + dxvk_version[0] + dxvk_version[1] + dxvk_version[2]}",
       "  dxvk_so_version = host_machine.system() == 'android' ? {} : {'version': dxvk_abi_version + '.' + dxvk_version[0] + dxvk_version[1] + dxvk_version[2]}")
 
+patch("meson.build",
+      "  if (not lib_sdl3.found() and not lib_sdl2.found() and not lib_glfw.found())",
+      "  if (host_machine.system() != 'android' and not lib_sdl3.found() and not lib_sdl2.found() and not lib_glfw.found())")
+
 # ---- WSI + util sources ---------------------------------------------
 patch("src/wsi/meson.build",
-      "  'xcb/wsi_platform_xcb.cpp',\n]",
-      "  'xcb/wsi_platform_xcb.cpp',\n"
+      "  'glfw/wsi_window_glfw.cpp',\n]",
+      "  'glfw/wsi_window_glfw.cpp',\n"
       "  'android/wsi_android.cpp',\n]")
 patch("src/wsi/meson.build",
       "wsi_lib = static_library('wsi', wsi_src,",
@@ -228,7 +235,7 @@ patch(W, '  dxvk::Logger::warn("GetCurrentProcess not implemented.");\n  return 
       '  return reinterpret_cast<HANDLE>(intptr_t(-1));')
 
 # ---- GetFrameStatistics on the guest QPC clock -----------------------
-# 3.2.1 fills SyncQPCTime natively, but from CLOCK_MONOTONIC
+# 2.7.1 fills SyncQPCTime natively, but from CLOCK_MONOTONIC
 # nanoseconds; the guest QueryPerformanceFrequency is 10 MHz, so
 # the raw value reads 100x too fast. Refresh counts keep DXVK's
 # internal clock; only the value handed to the game is replaced.
@@ -249,14 +256,14 @@ patch(P, '#include "../wsi/wsi_window.h"',
       '// Android: identity pre-transform on a landscape surface\n'
       '// returns VK_SUBOPTIMAL_KHR from acquire and present every\n'
       '// frame (proven in the 1.9 port). It is a successful\n'
-      '// acquire/present with a valid image; 3.2.1 treats any\n'
+      '// acquire/present with a valid image; upstream treats any\n'
       '// non-SUCCESS as recreate-the-swapchain, i.e. every frame.\n'
       'VkResult sottrSuboptimalOk(VkResult r) {\n'
       '  return r == VK_SUBOPTIMAL_KHR ? VK_SUCCESS : r;\n'
       '}\n'
       '}  // namespace')
-patch(P, "m_acquireStatus = m_vkd->vkAcquireNextImageKHR(",
-      "m_acquireStatus = sottrSuboptimalOk(m_vkd->vkAcquireNextImageKHR(",
+patch(P, "m_acquireStatus = m_vkd->vkAcquireNextImageKHR(m_vkd->device(),",
+      "m_acquireStatus = sottrSuboptimalOk(m_vkd->vkAcquireNextImageKHR(m_vkd->device(),",
       count=3)
 patch(P, "&m_imageIndex);", "&m_imageIndex));", count=3)
 patch(P,
@@ -319,83 +326,69 @@ patch(P,
 # keeps it for process life (one game process, no in-process
 # restart); importDevice is untouched.
 patch("src/dxvk/dxvk_adapter.h",
-      '#include "../util/util_gdi.h"',
-      '#include "../util/thread.h"\n#include "../util/util_gdi.h"')
+      '#include "dxvk_format.h"',
+      '#include "dxvk_format.h"\n#include "../util/thread.h"')
 patch("src/dxvk/dxvk_adapter.h",
-      "    Rc<DxvkDevice> createDevice(bool safeMode);",
+      "    Rc<DxvkDevice> createDevice();",
       "    dxvk::mutex             m_sottrDeviceMutex;\n"
       "    Rc<DxvkDevice>          m_sottrSharedDevice;\n"
       "    uint32_t                m_sottrDeviceCalls = 0;\n\n"
-      "    Rc<DxvkDevice> createDevice(bool safeMode);")
+      "    Rc<DxvkDevice> createDevice();")
+# 2.7.1 has no safeMode split: lock+reuse at entry (lock_guard
+# lives for the whole creation), store before the single return.
 patch("src/dxvk/dxvk_adapter.cpp",
       "  Rc<DxvkDevice> DxvkAdapter::createDevice() {\n"
-      "    Rc<DxvkDevice> device = createDevice(false);\n\n"
-      "    if (!device)\n"
-      "      device = createDevice(true);\n\n"
-      "    if (!device)\n"
-      '      throw DxvkError("Failed to initialize DXVK device.");\n\n'
-      "    return device;\n"
-      "  }",
+      "    auto vk = m_instance->vki();\n",
       "  Rc<DxvkDevice> DxvkAdapter::createDevice() {\n"
       "    std::lock_guard lock(m_sottrDeviceMutex);\n"
-      "    uint32_t call = ++m_sottrDeviceCalls;\n\n"
+      "    uint32_t sottrCall = ++m_sottrDeviceCalls;\n\n"
       "    if (m_sottrSharedDevice) {\n"
-      '      Logger::warn(str::format("dxvk-modern-v3 shared Vulkan device reused call=", call));\n'
+      '      Logger::warn(str::format("dxvk-modern-v3 shared Vulkan device reused call=", sottrCall));\n'
       "      return m_sottrSharedDevice;\n"
       "    }\n\n"
-      "    Rc<DxvkDevice> device = createDevice(false);\n\n"
-      "    if (!device)\n"
-      "      device = createDevice(true);\n\n"
-      "    if (!device)\n"
-      '      throw DxvkError("Failed to initialize DXVK device.");\n\n'
-      "    m_sottrSharedDevice = device;\n"
-      '    Logger::warn(str::format("dxvk-modern-v3 shared Vulkan device created call=", call));\n'
-      "    return device;\n"
-      "  }")
+      "    auto vk = m_instance->vki();\n")
+patch("src/dxvk/dxvk_adapter.cpp",
+      "    return new DxvkDevice(m_instance, this, vkd, m_capabilities.getFeatures(), deviceQueues, DxvkQueueCallback());",
+      "    m_sottrSharedDevice = new DxvkDevice(m_instance, this, vkd, m_capabilities.getFeatures(), deviceQueues, DxvkQueueCallback());\n"
+      '    Logger::warn(str::format("dxvk-modern-v3 shared Vulkan device created call=", sottrCall));\n'
+      "    return m_sottrSharedDevice;")
 
-# ---- Qualcomm float controls (dxvk-modern-v4) -----------------------
-# ROTTR CI #38 device evidence (SOTTR unproven): menu text visible, menu background and
-# gameplay black, thousands of presents and full scene COM traffic,
-# with the first pipeline failure only after its Syria load. The proven
-# SOTTR 1.9 port already documented this driver family: Qualcomm
-# proprietary fragment shaders with SignedZeroInfNanPreserve read
-# gl_FragCoord as (0,0), collapsing fullscreen SV_Position post
-# passes to one texel (gfx/dxvk/prepare.py). 3.2.1 removed
-# d3d11.floatControls and copies the vk12 signed-zero properties
-# with no Qualcomm exception; dxvk_shader_ir.cpp also gates
-# floatControls2 on SupportsSzInfNanPreserve32. Clearing only the
-# three signed-zero flags on Qualcomm proprietary therefore removes
-# both the legacy execution mode and the floatControls2 path, while
-# leaving Turnip, rounding and denorm modes untouched. DXVK's shader
-# cache key includes the full shader options, so old entries are not
-# reused. One diagnostic line records the raw properties and final
-# flags; the four depth-only -13 pipelines are a separate item.
+# ---- Float controls: no patch in 2.7.1 ------------------------------
+# 3.2.1 needed dxvk-modern-v4 because d3d11.floatControls was
+# removed. 2.7.1 still has it (d3d11_options.cpp, dxbc_options.cpp
+# gates all float-control execution modes on it) and libmain writes
+# d3d11.floatControls=False + invariantPosition=False into dxvk.conf
+# (piece B), matching the proven 1.9 Qualcomm behaviour.
+
+# ---- Pipeline library optional (dxvk-only-v2) -----------------------
+# CI #122 System Qualcomm Adreno 825: khrPipelineLibrary=0, GPL
+# unsupported. Upstream 2.7.1 hard-requires VK_KHR_pipeline_library
+# (ENABLE_EXT true, "Dependency for graphics pipeline library").
+# Validated use sites in c3dd74b: vertex-input/fragment-output/
+# shader graphics libraries + VkPipelineLibraryCreateInfoKHR linking
+# are reached only via canUseGraphicsPipelineLibrary() (pipemanager
+# createGraphicsPipeline/registerShader; canCreateBasePipeline needs
+# those libraries), and compute pipelines use no library flag/struct.
+# EXT GPL itself depends on KHR pipeline library in Vulkan, so GPL
+# present implies KHR present; we also gate canUse on the KHR feature
+# explicitly. Making the base extension optional is therefore safe
+# when GPL is absent. Device-unproven until the log line + gameplay.
+patch("src/dxvk/dxvk_device_info.cpp",
+      "      ENABLE_EXT(khrPipelineLibrary, true),",
+      "      ENABLE_EXT(khrPipelineLibrary, false),")
 patch("src/dxvk/dxvk_device.cpp",
-      "    if (m_features.khrShaderFloatControls2.shaderFloatControls2)\n"
-      "      m_shaderOptions.spirv.set(DxvkShaderSpirvFlag::SupportsFloatControls2);\n",
-      "    if (m_features.khrShaderFloatControls2.shaderFloatControls2)\n"
-      "      m_shaderOptions.spirv.set(DxvkShaderSpirvFlag::SupportsFloatControls2);\n\n"
-      "    {\n"
-      "      bool sottrQualcomm = m_adapter->matchesDriver(VK_DRIVER_ID_QUALCOMM_PROPRIETARY);\n"
-      "      if (sottrQualcomm)\n"
-      "        m_shaderOptions.spirv.clr(DxvkShaderSpirvFlag::SupportsSzInfNanPreserve16,\n"
-      "                                  DxvkShaderSpirvFlag::SupportsSzInfNanPreserve32,\n"
-      "                                  DxvkShaderSpirvFlag::SupportsSzInfNanPreserve64);\n"
-      '      Logger::warn(str::format("dxvk-modern-v4 float-controls=sz-off-qualcomm driverID=", uint32_t(m_properties.vk12.driverID),\n'
-      '        " qualcomm=", sottrQualcomm ? 1 : 0,\n'
-      '        " sz16=", m_properties.vk12.shaderSignedZeroInfNanPreserveFloat16,\n'
-      '        " sz32=", m_properties.vk12.shaderSignedZeroInfNanPreserveFloat32,\n'
-      '        " sz64=", m_properties.vk12.shaderSignedZeroInfNanPreserveFloat64,\n'
-      '        " rte32=", m_properties.vk12.shaderRoundingModeRTEFloat32,\n'
-      '        " denormFlush32=", m_properties.vk12.shaderDenormFlushToZeroFloat32,\n'
-      '        " denormIndependence=", uint32_t(m_properties.vk12.denormBehaviorIndependence),\n'
-      '        " fc2=", m_features.khrShaderFloatControls2.shaderFloatControls2,\n'
-      '        " spirv=", m_shaderOptions.spirv.raw()));\n'
-      "    }\n")
+      "    return m_features.extGraphicsPipelineLibrary.graphicsPipelineLibrary\n",
+      "    return m_features.khrPipelineLibrary\n"
+      "        && m_features.extGraphicsPipelineLibrary.graphicsPipelineLibrary\n")
+patch("src/dxvk/dxvk_pipemanager.cpp",
+      '    Logger::info(str::format("DXVK: Graphics pipeline libraries ",\n',
+      '    Logger::warn(str::format("dxvk-only-v2 pipeline-library khr=", m_device->features().khrPipelineLibrary ? 1 : 0,\n'
+      '      " gpl=", m_device->canUseGraphicsPipelineLibrary() ? 1 : 0, " optional=1"));\n'
+      '    Logger::info(str::format("DXVK: Graphics pipeline libraries ",\n')
 
 # ---- Opaque alpha on present (dxvk-modern-v5) ------------------------
 # Ported from the 1.9 patch set (gfx/dxvk/prepare.py), missed in the
-# 3.2.1 keep/drop review. The game's back buffer can carry alpha=0 on
+# modern keep/drop review. The game's back buffer can carry alpha=0 on
 # 3D pixels and 1 on 2D UI; if Android composites the SurfaceView with
 # that alpha, the scene disappears while menu text stays visible (the
 # ROTTR CI #38 symptom, not fixed by v4). The swapchain already asks for
@@ -414,8 +407,9 @@ patch(P,
 
 # ---- EXT load_store_op_none + singleton retry (dxvk-modern-v6) -----
 # SOTTR CI #119 device evidence: an imported Turnip (Mesa 26.3.2)
-# was rejected outright because 3.2.1 requires
-# VK_KHR_load_store_op_none ("No adapters"), and the next
+# was rejected outright because 3.2.1 required
+# VK_KHR_load_store_op_none ("No adapters"); optional in 2.7.1,
+# alias kept so EXT-only drivers still get the tiler optimisation, and the next
 # CreateDXGIFactory then crashed on a null instance (below). A
 # supported other driver runs modern DXVK; its glitch is a separate
 # item and nothing here guesses at it.
@@ -430,7 +424,7 @@ patch(P,
 # list then all see the name the driver actually exposes. KHR is
 # preferred and KHR drivers are untouched. Deliberately no Vulkan
 # 1.4 apiVersion forcing: a driver with neither name still fails
-# upstream's required-feature check, and the log line says so.
+# without it (optional in 2.7.1), and the log line says so.
 patch("src/dxvk/dxvk_device_info.cpp",
       "    // Use the supported spec version as a way to indicate extension support.\n"
       "    // We may ignore certain extensions if the spec version is too old.\n",
@@ -479,7 +473,7 @@ patch("src/util/util_singleton.h",
       "      m_object = new T(constantArgs...);\n"
       "    m_useCount++;\n")
 
-print("DXVK 3.2.1 Android patches applied")
+print("DXVK 2.7.1 Android patches applied")
 PY
 
 # --- Meson cross file for NDK clang ---------------------------------
@@ -508,7 +502,7 @@ EOF
 BUILD="$SRC/build-android-arm64"
 # Release = -O3 in Meson. D3D10: the interfaces live in the d3d11
 # library upstream; enable_d3d10 also builds d3d10core, shipped
-# alongside. No D3D8/9, no SDL/GLFW/XCB/Wayland WSI.
+# alongside. No D3D8/9, no SDL/GLFW WSI (2.7.1 has no XCB/Wayland).
 meson setup "$BUILD" "$SRC" \
     --cross-file "$CROSS" \
     --buildtype release \
@@ -520,8 +514,6 @@ meson setup "$BUILD" "$SRC" \
     -Dnative_sdl3=disabled \
     -Dnative_sdl2=disabled \
     -Dnative_glfw=disabled \
-    -Dnative_xcb=disabled \
-    -Dnative_wayland=disabled
 ninja -C "$BUILD" -j"${JOBS:-$(nproc)}"
 
 # --- Stage + verify --------------------------------------------------
@@ -549,13 +541,13 @@ done
 for lib in libdxvk_dxgi.so libdxvk_d3d11.so; do
     "$TOOLCHAIN/bin/llvm-nm" -D "$DEST/$lib" | grep -q " sottr_dxvk_register_host$"
     "$TOOLCHAIN/bin/llvm-nm" -D "$DEST/$lib" | grep -q " sottr_dxvk_set_instance_proc_addr$"
-    strings "$DEST/$lib" | grep -q "dxvk-modern-v1 DXVK 3.2.1"
+    strings "$DEST/$lib" | grep -q "dxvk-only-v2 DXVK 2.7.1"
     strings "$DEST/$lib" | grep -q "dxvk-modern-v6 load-store-op-none choice="
 done
 strings "$DEST/libdxvk_d3d11.so" | grep -q "dxvk-modern-v3 shared Vulkan device reused call="
 strings "$DEST/libdxvk_dxgi.so" | grep -q "dxvk-modern-v3 shared Vulkan device created call="
-strings "$DEST/libdxvk_d3d11.so" | grep -q "dxvk-modern-v4 float-controls=sz-off-qualcomm driverID="
+strings "$DEST/libdxvk_d3d11.so" | grep -q "dxvk-only-v2 pipeline-library khr="
 strings "$DEST/libdxvk_d3d11.so" | grep -q "dxvk-modern-v5 present-alpha=forced-1 swapchain-format="
 strings "$DEST/libdxvk_d3d11.so" | grep -q "zerofg-gipa=1"
 ls -lh "$DEST"
-echo "DXVK 3.2.1 Android ARM64 build OK (dxvk-only-v1, the only Android backend, dxvk-modern-v1/v3/v4/v5/v6 in these libraries; COM ranges live in libmain)"
+echo "DXVK 2.7.1 Android ARM64 build OK (dxvk-only-v2, the only Android backend, dxvk-modern-v3/v5/v6 + pipeline-library-optional in these libraries; COM ranges live in libmain)"

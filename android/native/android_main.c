@@ -802,39 +802,47 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     snprintf(w64_gamedir, sizeof w64_gamedir, "%s", argc > 1 ? argv[1] : "/sdcard/Android/data/com.sottr.android/files/game");
     snprintf(w64_userdir, sizeof w64_userdir, "%s", argc > 2 ? argv[2] : "/sdcard/Android/data/com.sottr.android/files/user");
     mkdir(w64_userdir, 0777);
-    /* dxvk-only-v1 / dxvk-modern-v1, 3.2.1 (pinned 83247ae, every
-     * knob checked in its source), the only Android backend for
-     * every driver: no DXVK_STATE_CACHE_PATH / DXVK_STATE_CACHE /
-     * DXVK_ASYNC exist there, so none is set and none is claimed.
-     * DXVK_SHADER_CACHE_PATH (src/dxvk/dxvk_shader_cache.cpp) is set
-     * below, AFTER driver resolution, to the actual driver's dxvk321
-     * namespace -- not here, where Auto/fallback are still unknown.
+    /* dxvk-only-v2, DXVK 2.7.1 (pinned
+     * c3dd74be6baec53786d4e064a572185b70347a17, every knob checked
+     * in its source), the only Android backend for every driver.
+     * Verified env in 2.7.1: DXVK_LOG_PATH / DXVK_LOG_LEVEL
+     * (src/util/log/log.cpp; path is a directory, "info" is a real
+     * level), DXVK_CONFIG_FILE (src/util/config/config.cpp
+     * getUserConfig, set below), DXVK_WSI_DRIVER
+     * (src/wsi/wsi_platform.cpp, required on non-Win32; set to
+     * "Android" in gfx/dxvk_modern/hp_platform.cpp). There is NO
+     * DXVK_SHADER_CACHE / DXVK_SHADER_CACHE_PATH /
+     * DXVK_STATE_CACHE_PATH / DXVK_ASYNC in 2.7.1, and DXVK creates
+     * no VkPipelineCache of its own (only the loader declaration),
+     * so none of those is set or claimed: the per-driver dxvk271
+     * directory below is a cache NAMESPACE holding this launch's
+     * dxvk.conf, not a DXVK shader cache, and on-disk shader
+     * reuse is the Vulkan driver's cache only (Mesa shared dir
+     * below; System driver manages its own).
      * DXVK_LOG_LEVEL=info TEMPORARY, for the first device tests:
-     * device compatibility ("Found device" / "Skipping: <reason>")
-     * is Logger::info in 3.2.1 and must be in the exported log;
-     * hp_dxvk_log forwards info+ (all one-shot). Drop it back to
-     * errors-only once the modern backend is device-proven.
-     * Cache switch, partial: DXVK_SHADER_CACHE=0 really disables the
-     * 3.2.1 shader cache (src/dxvk/dxvk_device.cpp: != "0"), but
-     * there is no state cache and no VkPipelineCache to save (the
-     * weak hp_dxvk_save_pipeline_cache is null here), and the Mesa
-     * cache below is the driver's. Async switch, partial:
-     * upstream compiler workers always run; dxvk.conf below maps the
-     * switch to dxvk.numCompilerThreads only. Both are logged loudly
-     * at launch, never silently dropped.
-     * SOTTR_DXVK_EXE_PATH: the patched 3.2.1 util_env exe-path (the
-     * process is the Android app, not SOTTR.exe) so app-profile and
-     * cache naming see the game, same shape as ROTTR. */
+     * device compatibility ("Found device" / "Skipping: <reason>",
+     * src/dxvk/dxvk_device_filter.cpp) is Logger::info in 2.7.1
+     * and must be in the exported log; hp_dxvk_log forwards info+.
+     * Drop it back to errors-only once 2.7.1 is device-proven.
+     * Cache switch, partial: only the Mesa cache size below.
+     * Async switch, partial: upstream compiler workers always run
+     * (src/dxvk/dxvk_pipemanager.cpp startWorkers); dxvk.conf maps
+     * the switch to dxvk.numCompilerThreads only. Both are logged
+     * loudly at launch, never silently dropped.
+     * SOTTR_DXVK_EXE_PATH: the patched util_env exe-path (the
+     * process is the Android app, not SOTTR.exe) so log naming sees
+     * the game. The SOTTR profile values are written explicitly
+     * into dxvk.conf below, so they do not depend on 2.7.1's
+     * built-in profile regex matching this path. */
     setenv("DXVK_LOG_PATH", w64_userdir, 0);
-    setenv("DXVK_LOG_LEVEL", "info", 0); /* TEMPORARY: first modern device tests, see above */
+    setenv("DXVK_LOG_LEVEL", "info", 0); /* TEMPORARY: first 2.7.1 device tests, see above */
     setenv("SOTTR_DXVK_EXE_PATH", "SOTTR/SOTTR.exe", 0);
-    setenv("DXVK_SHADER_CACHE", perf_on("W64_PERF_CACHE") ? "1" : "0", 0);
     if (perf_on("W64_PERF_CACHE"))
         setenv("MESA_SHADER_CACHE_MAX_SIZE", "512M", 0);
     {   /* Mesa shader cache: existing v1.1.0 behaviour, one shared
          * cacheDir/mesa_cache for Mesa drivers, set before any driver
-         * opens (the driver may read it at load). Only the DXVK shader
-         * cache is per-driver; do not claim Mesa separation. */
+         * opens (the driver may read it at load). 2.7.1 has no DXVK
+         * on-disk cache to separate; do not claim Mesa separation. */
         const char *mcache_env = getenv("SOTTR_MESA_CACHE_DIR");
         char mcache[1200];
         if (mcache_env && *mcache_env)
@@ -863,7 +871,7 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     /* Runtime w64_log drops verbose unless W64_LOG=1; ZeroFG ready /
      * generated summary lines stay on the error channel. DXVK itself
      * is DXVK_LOG_LEVEL=info + info floor on this branch, temporary
-     * until 3.2.1 is device-proven (above) -- an unsupported driver
+     * until 2.7.1 is device-proven (above) -- an unsupported driver
      * must say "Skipping: <reason>" in the exported log, since there
      * is no fallback backend to hide behind. */
     {
@@ -896,81 +904,88 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
 
     /* Load selected Vulkan driver (Auto Adreno-6xx Turnip / System / Custom user .zip/.so) BEFORE DXVK init. */
     const char *vk_tmp = getenv("SOTTR_VK_TEMP_DIR");
-    /* Wire both DXVK 3.2.1 libraries (host table, COM ranges, ZeroFG
+    /* Wire both DXVK 2.7.1 libraries (host table, COM ranges, ZeroFG
      * GIPA trampoline over the system loader) BEFORE driver selection:
      * a proven custom driver then only swaps the raw entry under the
      * trampoline, and a failed probe leaves System + ZeroFG wired.
      * No DXVK Vulkan call runs during init. */
     sottr_dxvk_modern_init();
     sottrLoadCustomVulkanDriver(vk_tmp ? vk_tmp : w64_userdir);
-    /* dxvk-only-v1 per-driver shader cache, now that the ACTUAL driver
-     * is known (vk_driver.cpp: system until a bundled/custom driver
-     * passes the adapter probe). System and Auto-that-picked-System
-     * share system/dxvk321, bundled and Auto-that-picked-bundled share
-     * bundled-turnip/dxvk321, each import keeps custom-<import>/dxvk321
-     * (the dual-era custom path, so that cache survives) -- a cache is
-     * never shared across drivers, and a failed custom probe caches
-     * as System because System is what ran. Under user/dxvk_cache/, so
-     * Clear Cache already counts and wipes it. A debug-property
-     * DXVK_SHADER_CACHE_PATH (env_from_property) still wins; Java sets
-     * none. First launch per driver recompiles shaders/pipelines. No
-     * DXVK Vulkan call has run yet, so the env is in time. */
+    /* dxvk-only-v2 per-driver dxvk271 cache namespace, now that
+     * the ACTUAL driver is known (vk_driver.cpp: system until a
+     * bundled/custom driver passes the adapter probe). System and
+     * Auto-that-picked-System share system/dxvk271, bundled and
+     * Auto-that-picked-bundled share bundled-turnip/dxvk271, each
+     * import keeps custom-<import>/dxvk271 -- a failed custom
+     * probe namespaces as System because System is what ran, and
+     * nothing is ever shared across drivers or with the previous
+     * backend's directory. Honest limit (verified above): 2.7.1
+     * has no shader-cache env/path and writes no on-disk DXVK
+     * cache, so this directory holds the launch dxvk.conf and is
+     * the per-driver namespace, NOT a claimed shader cache;
+     * driver shader reuse stays Mesa/System. Under
+     * user/dxvk_cache/, so Clear Cache already counts and wipes
+     * it. SOTTR_DXVK_CACHE_DIR is our own internal hand-off to
+     * gfx/hp_d3d11.cpp logging, not a DXVK variable. */
     const char *vk_mode = getenv("SOTTR_VK_DRIVER");
     if (!vk_mode || !*vk_mode) vk_mode = "auto";
     const char *vk_actual = sottrGetVulkanDriverKey();
     setenv("SOTTR_VK_DRIVER_ACTUAL", vk_actual, 1);
-    if (!getenv("DXVK_SHADER_CACHE_PATH")) {
-        char scache[1400];
-        snprintf(scache, sizeof scache, "%s/dxvk_cache/%s/dxvk321", w64_userdir, vk_actual);
-        mkdirs(scache);
-        setenv("DXVK_SHADER_CACHE_PATH", scache, 1);
-    }
-    w64_log_error("[driver] dxvk-only-v1 backend=dxvk-3.2.1 driver=%s actual=%s shader-cache=%s no-native-fallback=1",
-                  vk_mode, vk_actual, getenv("DXVK_SHADER_CACHE_PATH"));
+    char dxvk_ns[1400];
+    snprintf(dxvk_ns, sizeof dxvk_ns, "%s/dxvk_cache/%s/dxvk271", w64_userdir, vk_actual);
+    mkdirs(dxvk_ns);
+    setenv("SOTTR_DXVK_CACHE_DIR", dxvk_ns, 1);
+    w64_log_error("[driver] dxvk-only-v2 backend=dxvk-2.7.1 driver=%s actual=%s cache-namespace=%s no-native-fallback=1",
+                  vk_mode, vk_actual, dxvk_ns);
     int is_panvk = (sottrGetVulkanDriverSummary() && strcasestr(sottrGetVulkanDriverSummary(), "panvk"))
                 || (sottrGetDetectedGpu() && strcasestr(sottrGetDetectedGpu(), "panvk"));
     if (is_panvk) {
         setenv("SOTTR_PANVK", "1", 1);
-        w64_log("[diag] PanVK detected: capping VRAM budget to 1536 MiB, low-RAM textures (no dxvk.maxChunkSize option in 3.2.1)");
+        w64_log("[diag] PanVK detected: capping VRAM budget to 1536 MiB, low-RAM textures (no dxvk.maxChunkSize option in 2.7.1)");
     }
 
+    int sottr_conf_written = 0;
     if (!getenv("DXVK_CONFIG_FILE")) {
         const char *fe0 = getenv("W64_FPS_CAP");
         int fcap0 = (fe0 && atoi(fe0) == 30) ? 30 : 60;
         long pages0 = sysconf(_SC_PHYS_PAGES), ps0 = sysconf(_SC_PAGESIZE);
         uint64_t ram0 = (pages0 > 0 && ps0 > 0) ? (uint64_t)pages0 * (uint64_t)ps0 : (8ull << 30);
         int low_ram0 = (ram0 <= (9ull << 30));
-        char confp[1200];
-        snprintf(confp, sizeof confp, "%s/dxvk.conf", w64_userdir);
+        char confp[1500];
+        snprintf(confp, sizeof confp, "%s/dxvk.conf", dxvk_ns);
         FILE *cf = fopen(confp, "w");
         if (cf) {
-            /* Rewritten every launch, so a stale conf (1.9-era lines
-             * included) can never leak in. */
-            /* 3.2.1: ONLY lines verified in pinned 83247ae source --
-             * d3d11.disableMsaa + dxgi.maxFrameLatency
-             * (src/d3d11/d3d11_options.cpp),
+            /* Rewritten every launch in the actual driver's dxvk271
+             * namespace, so a stale conf (1.9/previous-backend lines
+             * included) can never leak in. ONLY lines verified in
+             * pinned c3dd74b source: d3d11.disableMsaa,
+             * d3d11.floatControls, d3d11.invariantPosition and
+             * dxgi.maxFrameLatency (src/d3d11/d3d11_options.cpp),
              * dxvk.numCompilerThreads (src/dxvk/dxvk_options.cpp),
              * dxgi.maxDeviceMemory (src/dxgi/dxgi_options.cpp).
-             * d3d11.floatControls and dxvk.enableStateCache do not
-             * exist in 3.2.1, and dxvk.maxChunkSize is not a config
-             * option there (only an internal allocator field), so all
-             * three are dropped, not written as dead lines.
-             * d3d11.relaxedBarriers is NOT written either (glitch
-             * research, 2026-12-15): True was an RE2-fork/1.9
-             * carryover, upstream default is False, upstream warns it
-             * can cause rendering issues, there is no SOTTR profile
-             * asking for it and ROTTR modern runs the default. The
-             * purple-Lara cause is UNPROVEN -- this is removing an
-             * unjustified correctness risk, NOT a claimed purple fix.
-             * disableMsaa, GPL and float controls stay as they are.
-             * Switch
-             * semantics where possible: latency as before; async on
-             * = 2 compiler threads, async off = 1 (upstream
-             * workers cannot be turned off, and omitting the line
-             * would mean every core -- the opposite of the switch);
-             * cache is DXVK_SHADER_CACHE in the env above. */
+             * floatControls=False + invariantPosition=False are
+             * 2.7.1's own built-in SOTTR.exe profile
+             * (src/util/config/config.cpp: "invariant position
+             * breaks character rendering"), written EXPLICITLY so
+             * they apply even if that profile regex never matches
+             * the Android process path. Not a claimed glitch fix:
+             * it is upstream's SOTTR profile, device-unproven here.
+             * dxvk.enableStateCache does not exist in 2.7.1 and
+             * dxvk.maxChunkSize is not a config option there (only
+             * an internal allocator field), so neither is written.
+             * d3d11.relaxedBarriers is NOT written either: upstream
+             * default False, upstream warns it can cause rendering
+             * issues, no SOTTR profile asks for it. GPL and every
+             * other option stay upstream default.
+             * Switch semantics where possible: latency as before;
+             * async on = 2 compiler threads, async off = 1
+             * (upstream workers cannot be turned off, and omitting
+             * the line would mean every core -- the opposite of the
+             * switch); cache is Mesa size only, in the env above. */
             fprintf(cf,
                 "d3d11.disableMsaa = True\n"
+                "d3d11.floatControls = False\n"
+                "d3d11.invariantPosition = False\n"
                 "dxgi.maxFrameLatency = %d\n"
                 "dxvk.numCompilerThreads = %d\n",
                 (fcap0 <= 30 && perf_on("W64_PERF_LATENCY")) ? 1 : 2, /* latency switch: 1 at 30 = tighter pacing */
@@ -979,22 +994,26 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
                 fprintf(cf, "dxgi.maxDeviceMemory = 1536\n");
             } else if (low_ram0) {
                 /* <=8 GB devices: the 2048 MiB DXGI VRAM cap stays;
-                 * the old 32 MiB chunk line has no 3.2.1 option. */
+                 * the old 32 MiB chunk line has no 2.7.1 option. */
                 fprintf(cf, "dxgi.maxDeviceMemory = 2048\n");
             }
             fclose(cf);
             setenv("DXVK_CONFIG_FILE", confp, 0);
+            sottr_conf_written = 1;
         }
     }
 
-    /* Loud, once: the two switches 3.2.1 cannot honour exactly, so
-     * no device log or user report has to guess whether they ran. */
-    w64_log_error("[dxvk] dxvk-modern-v1 switches async=partial (W64_PERF_ASYNC=%d -> dxvk.numCompilerThreads=%d; no DXVK_ASYNC in 3.2.1, upstream compiler workers always run) "
-                  "cache=partial (W64_PERF_CACHE=%d -> DXVK_SHADER_CACHE=%s; shader cache only, no state cache, no VkPipelineCache) "
-                  "dropped-dead=d3d11.floatControls,dxvk.enableStateCache,dxvk.maxChunkSize relaxed-barriers=upstream-default config=%s",
+    /* Loud, once: what 2.7.1 can and cannot honour, so no device
+     * log or user report has to guess whether a switch ran. A
+     * debug-property DXVK_CONFIG_FILE wins over our conf, and then
+     * the profile values are honestly unknown, not claimed. */
+    w64_log_error("[dxvk] dxvk-only-v2 switches async=partial (W64_PERF_ASYNC=%d -> dxvk.numCompilerThreads=%d; no DXVK_ASYNC in 2.7.1, upstream compiler workers always run) "
+                  "cache=partial (W64_PERF_CACHE=%d -> Mesa cache size only; no DXVK shader/state cache, no VkPipelineCache in 2.7.1, namespace=%s) "
+                  "%s %s relaxed-barriers=upstream-default dropped-dead=dxvk.enableStateCache,dxvk.maxChunkSize config=%s",
                   perf_on("W64_PERF_ASYNC"), perf_on("W64_PERF_ASYNC") ? 2 : 1,
-                  perf_on("W64_PERF_CACHE"),
-                  getenv("DXVK_SHADER_CACHE") ? getenv("DXVK_SHADER_CACHE") : "(unset)",
+                  perf_on("W64_PERF_CACHE"), dxvk_ns,
+                  sottr_conf_written ? "float-controls=off-sottr-profile" : "float-controls=unknown-not-written",
+                  sottr_conf_written ? "invariant-position=off-sottr-profile" : "invariant-position=unknown-not-written",
                   getenv("DXVK_CONFIG_FILE") ? getenv("DXVK_CONFIG_FILE") : "(none)");
 
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
@@ -1036,10 +1055,10 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
         snprintf(diagp, sizeof diagp, "%s/last_diag.txt", w64_userdir);
         FILE *df = fopen(diagp, "w");
         if (df) {
-            fprintf(df, "GPU: %s\n%s\nRender: %dx%d | Preset: %s | FPS: %d | AOT: sottrjit-v7 on-device\nDXVK: dxvk-only-v1 backend=dxvk-3.2.1 driver=%s actual=%s shader-cache=%s\n",
+            fprintf(df, "GPU: %s\n%s\nRender: %dx%d | Preset: %s | FPS: %d | AOT: sottrjit-v7 on-device\nDXVK: dxvk-only-v2 backend=dxvk-2.7.1 driver=%s actual=%s cache-namespace=%s\n",
                     sottrGetDetectedGpu(), sottrGetVulkanDriverSummary(), g_sw, g_sh, preset, fps_cap,
                     vk_mode, vk_actual,
-                    getenv("DXVK_SHADER_CACHE_PATH") ? getenv("DXVK_SHADER_CACHE_PATH") : "(unset)");
+                    dxvk_ns);
             fclose(df);
         }
     }

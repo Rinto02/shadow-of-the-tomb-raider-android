@@ -82,7 +82,7 @@ public class Launcher extends Activity {
     static final String PREF_PERF_ASYNC = "perf_async";       // DXVK async pipeline compile
     static final String PREF_PERF_AFFINITY = "perf_affinity"; // pin game threads to big cores
     static final String PREF_PERF_LATENCY = "perf_latency";   // dxgi.maxFrameLatency=1 at 30 FPS
-    static final String PREF_PERF_CACHE = "perf_cache";       // DXVK state + pipeline + Mesa shader cache
+    static final String PREF_PERF_CACHE = "perf_cache";       // partial on 2.7.1: Mesa cache size only (no DXVK on-disk cache)
     static final String PREF_PERF_LIGHT = "perf_light";       // lighter Balanced profile (tex/shadow/AO/FSR)
 
     /** Split perf switch value; unset switches inherit the old master toggle (default on). */
@@ -520,7 +520,7 @@ public class Launcher extends Activity {
         sb.append("=== Shadow of the Tomb Raider Android Diagnostic Header ===\n");
         sb.append("App: v").append(BuildConfig.VERSION_NAME)
           .append(" (code ").append(BuildConfig.VERSION_CODE)
-          .append(", on-device AOT aot=on-device-v3 aot-harvest-v2 aot-compile-v3 sottrjit-v7 sync-transition-v1 code-l1=8192 com-cache=512 hud=5ms registry=loaded sottr-eclipse-launcher-v1 pad-nav=1 touch-back=1 dxvk-only-v1)").append(")\n");
+          .append(", on-device AOT aot=on-device-v3 aot-harvest-v2 aot-compile-v3 sottrjit-v7 sync-transition-v1 code-l1=8192 com-cache=512 hud=5ms registry=loaded sottr-eclipse-launcher-v1 pad-nav=1 touch-back=1 dxvk-only-v2)").append(")\n");
         sb.append("Device: ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL)
           .append(" (Android ").append(Build.VERSION.RELEASE).append(" / API ").append(Build.VERSION.SDK_INT);
         if (Build.VERSION.SDK_INT >= 31 && Build.SOC_MODEL != null && !Build.SOC_MODEL.isEmpty()) {
@@ -535,11 +535,11 @@ public class Launcher extends Activity {
           .append(" pad_popup=").append(p.getBoolean(PREF_PAD_POPUP, true))
           .append(" zerofg=").append(p.getInt(PREF_ZEROFG, 0)).append('\n');
         VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, p);
-        // dxvk-only-v1: one backend for every driver, so the selected
+        // dxvk-only-v2: one backend for every driver, so the selected
         // line is unconditional. What actually loaded last launch
-        // (driver mode, actual driver, shader-cache path) is in
+        // (driver mode, actual driver, cache namespace) is in
         // last_diag.txt, appended below -- no probe file to go stale.
-        sb.append("DXVK Backend (selected): dxvk-only-v1 backend=dxvk-3.2.1 (libmain, every driver; no DXVK-Native fallback)\n");
+        sb.append("DXVK Backend (selected): dxvk-only-v2 backend=dxvk-2.7.1 (libmain, every driver; no DXVK-Native fallback)\n");
         if (cd != null) {
             sb.append("Custom Vulkan Driver: ").append(cd.name).append(" (").append(cd.dirPath).append('/').append(cd.libName).append(")\n");
         }
@@ -1872,9 +1872,9 @@ public class Launcher extends Activity {
         i.putExtra(PREF_TOUCH_LAYOUT, touchLayout(p));
         i.putExtra("pad_popup", p.getBoolean(PREF_PAD_POPUP, true));
         i.putExtra("hud_on", p.getBoolean(PREF_HUD, true));
-        // dxvk-only-v1: exactly "custom" here (with dir/lib) only for a
+        // dxvk-only-v2: exactly "custom" here (with dir/lib) only for a
         // resolved import; this chooses the Vulkan driver only, the
-        // backend is DXVK 3.2.1 either way. A stale "custom:<deleted>"
+        // backend is DXVK 2.7.1 either way. A stale "custom:<deleted>"
         // pref is normalised to Auto (what the driver row already
         // shows) instead of reaching native code.
         VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, p);

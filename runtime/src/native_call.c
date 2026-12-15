@@ -33,7 +33,7 @@ enum { NK_UNKNOWN = 0, NK_GENERIC, NK_CLEAR_DSV, NK_SET_MINLOD, NK_GET_MINLOD, N
  * this used to register ONLY the image containing range_init.
  * That was correct while DXVK 1.9 was statically linked into the
  * game library (still true for the Linux host dev build);
- * DXVK 3.2.1 lives in libdxvk_dxgi.so + libdxvk_d3d11.so
+ * DXVK 2.7.1 lives in libdxvk_dxgi.so + libdxvk_d3d11.so
  * (DT_NEEDED from libmain, so both are loaded before any libmain
  * code runs), and in ROTTR the first guest COM call --
  * IDXGIFactory::EnumAdapters(0, out), vtable slot 7, right after
@@ -116,10 +116,10 @@ static void range_init_once(void)
     w64_log_error("[dxvk] host dev build backend=dxvk-native-1.9 com ranges=%d", g_nranges);
     (void)dxvk;
 #else
-    w64_log_error("[dxvk] dxvk-only-v1 dxvk-modern-v1 DXVK 3.2.1 com-libs=%d/2 ranges=%d zerofg-gipa=1 cache=dxvk321",
+    w64_log_error("[dxvk] dxvk-only-v2 DXVK 2.7.1 com-libs=%d/2 ranges=%d zerofg-gipa=1 cache=dxvk271",
                   dxvk, g_nranges);
     if (dxvk < 2)
-        w64_log_error("[dxvk] dxvk-modern-v1 FAILED com range registration: %d/2 DXVK libraries found; "
+        w64_log_error("[dxvk] dxvk-only-v2 FAILED com range registration: %d/2 DXVK libraries found; "
                       "guest COM calls into the missing library will not be recognised", dxvk);
 #endif
     __atomic_store_n(&g_ranges_ready, 1, __ATOMIC_RELEASE);
@@ -386,12 +386,11 @@ void hp_dxvk_log(int level, const char *line)
 {
 #ifdef __ANDROID__
     static int min = -1;
-    /* dxvk-modern-v1: 3.2.1 device compatibility is Logger::info
+    /* dxvk-only-v2: 2.7.1 device compatibility is Logger::info
      * ("Found device:", "  Skipping: <reason>", "Creating device:",
      * driver/feature dump, swapchain properties) and every info site
-     * is one-shot init/presenter state (checked in ROTTR: no
-     * per-shader or per-draw info), so the floor is info while the
-     * modern backend is being device-proven. HP_DXVK_LOG overrides. */
+     * is one-shot init/presenter state, so the floor is info while
+     * the 2.7.1 backend is being device-proven. HP_DXVK_LOG overrides. */
     if (min < 0) { const char *e = getenv("HP_DXVK_LOG"); min = e && *e ? atoi(e) : 2; }   /* 2 = info, 3 = warn, 4 = error */
     if (level >= min) w64_log_error("[dxvk] %s", line);
 #else

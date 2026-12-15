@@ -614,9 +614,9 @@ extern "C" int32_t hp_d3d11_create_device(void* adapter, uint32_t driver, uint32
 #ifndef __ANDROID__
     if (!getenv("DXVK_STATE_CACHE_PATH") && w64_userdir[0]) setenv("DXVK_STATE_CACHE_PATH", w64_userdir, 0);
 #else
-    // 3.2.1 has no DXVK_STATE_CACHE_PATH; android_main.c normally sets
-    // the actual driver's dxvk321 namespace, this is only a fallback.
-    if (!getenv("DXVK_SHADER_CACHE_PATH") && w64_userdir[0]) setenv("DXVK_SHADER_CACHE_PATH", w64_userdir, 0);
+    // 2.7.1 has no DXVK shader/state-cache env at all (verified in
+    // pinned c3dd74b); android_main.c sets only our internal
+    // SOTTR_DXVK_CACHE_DIR dxvk271 namespace for logging/config.
 #endif
 #ifndef __ANDROID__
     // host test: present into an X window (Xvfb), sized like the runtime's screen
@@ -628,8 +628,9 @@ extern "C" int32_t hp_d3d11_create_device(void* adapter, uint32_t driver, uint32
 #endif
     {   // Once: backend + cache namespace + log level actually in
         // effect, so a device log never has to guess which DXVK ran.
-        // 3.2.1 has no state/pipeline cache and no DXVK_ASYNC
-        // (upstream compiler workers); do not log dead knobs as live.
+        // 2.7.1 has no on-disk DXVK shader/state cache, no
+        // VkPipelineCache and no DXVK_ASYNC (upstream compiler
+        // workers); do not log dead knobs as live.
         static int once;
         if (!once) {
             once = 1;
@@ -637,8 +638,8 @@ extern "C" int32_t hp_d3d11_create_device(void* adapter, uint32_t driver, uint32
             w64_log_error("[dxvk] host dev build backend=dxvk-native-1.9 state-cache-path=%s",
                           getenv("DXVK_STATE_CACHE_PATH") ? getenv("DXVK_STATE_CACHE_PATH") : "(unset)");
 #else
-            w64_log_error("[dxvk] dxvk-only-v1 dxvk-modern-v1 DXVK 3.2.1 backend=dxvk-3.2.1 zerofg-gipa=1 shader-cache-path=%s DXVK_LOG_LEVEL=%s",
-                          getenv("DXVK_SHADER_CACHE_PATH") ? getenv("DXVK_SHADER_CACHE_PATH") : "(unset)",
+            w64_log_error("[dxvk] dxvk-only-v2 DXVK 2.7.1 backend=dxvk-2.7.1 zerofg-gipa=1 cache=dxvk271 cache-namespace=%s DXVK_LOG_LEVEL=%s",
+                          getenv("SOTTR_DXVK_CACHE_DIR") ? getenv("SOTTR_DXVK_CACHE_DIR") : "(unset)",
                           getenv("DXVK_LOG_LEVEL") ? getenv("DXVK_LOG_LEVEL") : "(unset)");
 #endif
         }
@@ -657,7 +658,7 @@ extern "C" int32_t hp_d3d11_create_device(void* adapter, uint32_t driver, uint32
                 n += size_t(std::snprintf(lv + n, sizeof lv - n, "%s%#x", i ? "," : "",
                                           unsigned(static_cast<const uint32_t*>(levels)[i])));
         }
-        w64_log_error("[d3d11] dxvk-modern-v1 create-device adapter=%p driver=%u flags=%#x sdk=%u levels=%u [%s] out-device=%d out-level=%d out-context=%d probe=%d",
+        w64_log_error("[d3d11] dxvk-only-v2 create-device adapter=%p driver=%u flags=%#x sdk=%u levels=%u [%s] out-device=%d out-level=%d out-context=%d probe=%d",
                       adapter, driver, flags, sdk, nlevels, lv,
                       device != nullptr, level != nullptr, context != nullptr,
                       !device && !context);
@@ -689,22 +690,23 @@ extern "C" int32_t hp_dxgi_create_factory(uint32_t flags, const void* riid, void
     if (!g_dxgi_factory) {
         HRESULT hr = CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&g_dxgi_factory));
         w64_log("[dxgi] CreateDXGIFactory(flags %#x) -> %#x %p", flags, unsigned(hr), g_dxgi_factory);
-        // Factory guard: CI #119 crashed here -- DXVK 3.2.1 skipped
-        // the only device (missing VK_KHR_load_store_op_none) and
-        // factory creation came back with no factory to
-        // QueryInterface on. dxvk-only-v1 has no fallback backend and
-        // no launch probe, so this IS the unsupported-driver path:
-        // DXVK's info log above says why the device was skipped
-        // (dxvk-modern-v6 accepts the EXT load-store alias and retries
-        // the singleton, so a merely-EXT driver should not get here),
-        // and a failed or empty factory is a loud E_FAIL to the guest,
-        // never a null dereference and never a silent exit. Residual:
-        // the game may exit on that E_FAIL, and a driver that crashes
-        // inside its own enumeration still crashes. S_FALSE with a
-        // factory is success and passes, as before.
+        // Factory guard: a previous-backend device test crashed
+        // here when DXVK skipped the only device and factory
+        // creation came back with no factory to QueryInterface on.
+        // dxvk-only-v2 has no fallback backend and no launch probe,
+        // so this IS the unsupported-driver path: DXVK 2.7.1's info
+        // log above says why the device was skipped (in 2.7.1
+        // VK_KHR_load_store_op_none is optional, ENABLE_EXT false in
+        // src/dxvk/dxvk_device_info.cpp, so that old rejection
+        // should not recur -- other requirements still can), and a
+        // failed or empty factory is a loud E_FAIL to the guest,
+        // never a null dereference and never a silent exit.
+        // Residual: the game may exit on that E_FAIL, and a driver
+        // that crashes inside its own enumeration still crashes.
+        // S_FALSE with a factory is success and passes, as before.
         if (FAILED(hr) || !g_dxgi_factory) {
 #ifdef __ANDROID__
-            w64_log_error("[dxgi] dxvk-only-v1 FAILED CreateDXGIFactory1 backend=dxvk-3.2.1 driver=%s actual=%s hr=%#x factory=%p flags=%#x; returning E_FAIL, no DXVK-Native fallback, no adapters is not a crash (see DXVK Skipping line above; game may exit on E_FAIL)",
+            w64_log_error("[dxgi] dxvk-only-v2 FAILED CreateDXGIFactory1 backend=dxvk-2.7.1 driver=%s actual=%s hr=%#x factory=%p flags=%#x; returning E_FAIL, no DXVK-Native fallback, no adapters is not a crash (see DXVK Skipping line above; game may exit on E_FAIL)",
                           getenv("SOTTR_VK_DRIVER") ? getenv("SOTTR_VK_DRIVER") : "(unset)",
                           getenv("SOTTR_VK_DRIVER_ACTUAL") ? getenv("SOTTR_VK_DRIVER_ACTUAL") : "(unset)",
                           unsigned(hr), g_dxgi_factory, flags);

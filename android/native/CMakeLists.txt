@@ -2,8 +2,8 @@ cmake_minimum_required(VERSION 3.22)
 project(sottrrecomp C CXX)
 set(ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../..)
 option(W64_LAZY_JIT "Clean-room on-device Cranelift ARM64 JIT (zero lifted game code)" ON)
-set(DXVK32_SOURCE "${ROOT}/third_party/dxvk-3.2.1" CACHE PATH "Pinned DXVK 3.2.1 (tools/fetch_deps.sh)")
-set(DXVK_LIBS "${ROOT}/build/dxvk-modern/lib" CACHE PATH "DXVK 3.2.1 shared libraries (tools/build_dxvk_android.sh)")
+set(DXVK271_SOURCE "${ROOT}/third_party/dxvk-2.7.1" CACHE PATH "Pinned DXVK 2.7.1 (tools/fetch_deps.sh)")
+set(DXVK_LIBS "${ROOT}/build/dxvk-modern/lib" CACHE PATH "DXVK 2.7.1 shared libraries (tools/build_dxvk_android.sh)")
 set(SOTTR_JIT_LIB "${ROOT}/jit/target/aarch64-linux-android/release/libsottrjit.a" CACHE FILEPATH "Cranelift ARM64 static library for Lazy JIT")
 
 # Ensure every shared library (SDL3, libmain, DXVK, adrenotools hooks) is 16-KiB ELF page aligned for Android 15+.
@@ -16,7 +16,7 @@ set(SDL_TESTS OFF CACHE BOOL "" FORCE)
 set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
 add_subdirectory(${ROOT}/third_party/SDL3-3.2.12 sdl3)
 
-# Modern DXVK 3.2.1: upstream shared libraries, DT_NEEDED from
+# DXVK 2.7.1: upstream shared libraries, DT_NEEDED from
 # libmain so the Android linker loads them from the APK exactly
 # like libSDL3 (no dlopen path hunting, extractNativeLibs=false).
 # hp_d3d11.cpp calls D3D11CreateDevice / CreateDXGIFactory1
@@ -34,7 +34,7 @@ endforeach()
 # gfx/dxvk/zerofg_presenter.cpp -- the file lives under gfx/dxvk/ for
 # history only; it includes Vulkan + ZeroFG headers and no DXVK 1.9
 # header or symbol, so libmain compiles it directly and routes DXVK
-# 3.2.1's loader through its vkGetInstanceProcAddr wrapper
+# 2.7.1's loader through its vkGetInstanceProcAddr wrapper
 # (zerofg-gipa=1). No DXVK 1.9 archive is built for Android.
 set(SOTTR_ZEROFG OFF)
 if(EXISTS ${ROOT}/third_party/ZeroFG/CMakeLists.txt)
@@ -52,7 +52,7 @@ endif()
 
 file(GLOB RT_SOURCES CONFIGURE_DEPENDS ${ROOT}/runtime/src/*.c)
 
-# dxvk-only-v1: one game library. libmain links the DXVK 3.2.1 shared
+# dxvk-only-v2: one game library. libmain links the DXVK 2.7.1 shared
 # libraries and is loaded for every Vulkan driver (System / Auto /
 # bundled Turnip / imported custom); there is no DXVK-Native library,
 # backend selection or launch probe in this branch's APK.
@@ -80,8 +80,8 @@ endfunction()
 sottr_game_library(main ${ROOT}/gfx/dxvk_modern/hp_platform.cpp
     ${ROOT}/gfx/dxvk/zerofg_presenter.cpp)
 target_include_directories(main PRIVATE ${ROOT}/gfx/dxvk_modern
-    ${DXVK32_SOURCE}/include ${DXVK32_SOURCE}/include/native
-    ${DXVK32_SOURCE}/include/native/windows ${DXVK32_SOURCE}/include/native/directx)
+    ${DXVK271_SOURCE}/include ${DXVK271_SOURCE}/include/native
+    ${DXVK271_SOURCE}/include/native/windows ${DXVK271_SOURCE}/include/native/directx)
 target_compile_definitions(main PRIVATE NOMINMAX VK_USE_PLATFORM_ANDROID_KHR)
 target_link_libraries(main PRIVATE dxvk_d3d11 dxvk_dxgi)
 if(SOTTR_ZEROFG)

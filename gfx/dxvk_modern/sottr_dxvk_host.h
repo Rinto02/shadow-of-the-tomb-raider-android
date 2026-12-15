@@ -1,5 +1,5 @@
 // sottr_dxvk_host.h - host callback table between libmain.so and the
-// modern DXVK 3.2.1 shared libraries (libdxvk_dxgi.so /
+// DXVK 2.7.1 shared libraries (libdxvk_dxgi.so /
 // libdxvk_d3d11.so).
 //
 // Upstream DXVK statically links its core (util/wsi/dxvk) into EACH

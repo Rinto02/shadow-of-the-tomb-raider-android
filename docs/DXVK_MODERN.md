@@ -1,4 +1,28 @@
-# DXVK only: 3.2.1 for every driver (`dxvk-only-v1`)
+# DXVK only: 2.7.1 for every driver (`dxvk-only-v2`)
+
+## dxvk-only-v2 (2026-12-15, current, device-unproven)
+
+CI #122 (`dxvk-only-v1`, 3.2.1) on System Qualcomm Adreno 825
+(driver 0.800.75): logos rendered, then hang at 0 FPS — 8 graphics
+pipelines failed `-13` and submissions returned
+`VK_ERROR_DEVICE_LOST`. ZeroFG x2 was on (hook active, failures
+preceded ZeroFG-ready), so that was not a clean ZeroFG-off test.
+Turnip was running per the user; purple-Lara status in CI #122 is
+unknown. Per the user ("whichever renders graphics correctly", no
+DXVK-Native fallback), this branch is now **only DXVK 2.7.1**
+(pinned `c3dd74be6baec53786d4e064a572185b70347a17`, legacy dxbc
+compiler; 3.0/3.1 share the 3.x core, no loops). 2.7.1 has **no**
+on-disk DXVK shader/state/pipeline cache — `dxvk271` is a per-driver
+namespace only. `d3d11.floatControls=False` +
+`invariantPosition=False` are written by libmain (option exists in
+2.7.1, so no 3.x float patch). `VK_KHR_pipeline_library` is made
+optional: System has `khrPipelineLibrary=0`/GPL unsupported, and in
+c3dd74b every graphics-library path is GPL-gated while compute uses
+no library flag; log marker `dxvk-only-v2 pipeline-library khr=`.
+Unproven on device. Test: System ZeroFG OFF same scene, then Turnip
+ZeroFG OFF, then ZeroFG only if rendering works.
+
+The v1 text below is history for CI #119-#122.
 
 Branch `modern-dxvk`, a **branch test build, not a release**. The
 released v1.1.0 on `main` is DXVK-Native 1.9.2b for every driver, and

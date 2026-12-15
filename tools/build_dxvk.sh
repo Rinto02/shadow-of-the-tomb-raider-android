@@ -1,7 +1,7 @@
 #!/bin/sh
 # Prepare DXVK native 1.9.2b (gfx/dxvk/prepare.py) and build the static library.
-# HOST DEV BUILD ONLY on this branch: the Android APK is dxvk-only-v1
-# (DXVK 3.2.1, tools/build_dxvk_android.sh) and tools/fetch_deps.sh no
+# HOST DEV BUILD ONLY on this branch: the Android APK is dxvk-only-v2
+# (DXVK 2.7.1, tools/build_dxvk_android.sh) and tools/fetch_deps.sh no
 # longer fetches 1.9, so this script clones its own pinned copy.
 #   tools/build_dxvk.sh host      -> build/dxvk-host/libhp_dxvk.a   (Linux x86-64, in hp-gfx:1)
 #   tools/build_dxvk.sh android   -> build/dxvk-android/libhp_dxvk.a (NDK arm64)

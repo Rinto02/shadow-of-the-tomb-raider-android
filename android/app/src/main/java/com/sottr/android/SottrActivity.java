@@ -34,7 +34,7 @@ import java.io.InputStream;
 /**
  * Runs Shadow of the Tomb Raider via clean-room on-device precompiled AOT only (no JIT during gameplay):
  * SDL3 hosts the Vulkan surface, input and audio; the one game library
- * (dxvk-only-v1: libmain.so = DXVK 3.2.1 for every Vulkan driver, no
+ * (dxvk-only-v2: libmain.so = DXVK 2.7.1 for every Vulkan driver, no
  * DXVK-Native fallback) hosts the Win64 runtime, Cranelift ARM64
  * AOT compiler, WASAPI audio sink, libadrenotools Vulkan loader, and Direct3D 11 via DXVK.
  */
@@ -165,16 +165,16 @@ public class SottrActivity extends SDLActivity {
         }
     };
 
-    /* dxvk-only-v1 (branch modern-dxvk): ONE game library, libmain.so =
-     * DXVK 3.2.1, loaded for System / Auto / bundled Turnip / imported
+    /* dxvk-only-v2 (branch modern-dxvk): ONE game library, libmain.so =
+     * DXVK 2.7.1, loaded for System / Auto / bundled Turnip / imported
      * custom drivers alike. The launcher driver setting chooses the
      * Vulkan driver only -- there is no DXVK-Native library, no backend
      * selection, no launch probe and no fallback backend in this APK
      * (user correction over the superseded dual/preflight design). An
      * unsupported driver fails loudly in DXVK itself (info log:
-     * "Skipping: <reason>" / no adapters, dxvk-modern-v6 EXT
-     * load-store-op-none alias + singleton retry) and the factory guard
-     * returns E_FAIL instead of the CI #119 null crash; the game may
+     * "Skipping: <reason>" / no adapters; load-store-op-none is
+     * optional in 2.7.1) and the factory guard returns E_FAIL
+     * instead of the old null crash; the game may
      * still exit on that E_FAIL, and a driver that crashes inside its
      * own enumeration still crashes. That is the honest price of
      * DXVK-only, and main/v1.1.0 (DXVK-Native) is untouched.
@@ -185,10 +185,11 @@ public class SottrActivity extends SDLActivity {
      * "custom:<deleted>" pref means Auto; without an intent extra the
      * saved selection is resolved the same way. The game process is
      * killed in onDestroy, so a changed driver takes effect on the
-     * next start. The per-driver DXVK shader cache is set NATIVELY
-     * after driver resolution (android_main.c), because only native
-     * code knows what Auto picked or whether a probe fell back to the
-     * System driver. */
+     * next start. The per-driver dxvk271 cache namespace is set
+     * NATIVELY after driver resolution (android_main.c), because
+     * only native code knows what Auto picked or whether a probe
+     * fell back to the System driver; 2.7.1 itself has no on-disk
+     * DXVK shader/state cache. */
     private boolean driverSelectionResolved;
     private String intentVkMode;
     private VulkanDriverManager.CustomDriver customCandidate;
@@ -209,7 +210,7 @@ public class SottrActivity extends SDLActivity {
                 // "custom" without dir/lib is malformed, not a candidate:
                 // the env block passes the mode through exactly as
                 // before (native sees no dir/lib and takes its Auto
-                // branch), still on DXVK 3.2.1.
+                // branch), still on DXVK 2.7.1.
             } else if (intentVkMode == null) {
                 customCandidate = VulkanDriverManager.findSelected(this,
                         getSharedPreferences(Launcher.PREFS, MODE_PRIVATE));
@@ -222,7 +223,7 @@ public class SottrActivity extends SDLActivity {
     }
 
     @Override protected String[] getLibraries() {
-        // dxvk-only-v1: always libmain (DXVK 3.2.1), every driver.
+        // dxvk-only-v2: always libmain (DXVK 2.7.1), every driver.
         return new String[] { "SDL3", "main" };
     }
 
@@ -572,9 +573,9 @@ public class SottrActivity extends SDLActivity {
         File mesaCache = new File(getCacheDir(), "mesa_cache");
         mesaCache.mkdirs();
         nativeSetenv("SOTTR_MESA_CACHE_DIR", mesaCache.getAbsolutePath());
-        /* dxvk-only-v1: the candidate resolved once above, reused
+        /* dxvk-only-v2: the candidate resolved once above, reused
          * verbatim for the env. Driver selection only -- libmain /
-         * DXVK 3.2.1 is already loaded whatever this says. */
+         * DXVK 2.7.1 is already loaded whatever this says. */
         VulkanDriverManager.CustomDriver custom = resolveCustomCandidate();
         String vkMode;
         if (custom != null) {
@@ -594,12 +595,13 @@ public class SottrActivity extends SDLActivity {
             vkMode = saved.startsWith("custom:") ? "auto" : saved;
             nativeSetenv("SOTTR_VK_DRIVER", vkMode);
         }
-        /* dxvk-only-v1: no cache env from Java. Native code sets
-         * DXVK_SHADER_CACHE_PATH after it knows the ACTUAL driver
+        /* dxvk-only-v2: no cache env from Java. Native code makes
+         * the dxvk271 namespace after it knows the ACTUAL driver
          * (system / bundled-turnip / custom-<import>, each under
-         * user/dxvk_cache/<key>/dxvk321), so Auto and a failed custom
-         * probe can never share or poison another driver's cache. */
-        Log.i("SOTTRRecomp", "[driver] dxvk-only-v1 backend=dxvk-3.2.1 driver=" + vkMode
+         * user/dxvk_cache/<key>/dxvk271), so Auto and a failed custom
+         * probe can never share another driver's namespace. 2.7.1
+         * has no shader-cache env; driver caches stay Mesa/System. */
+        Log.i("SOTTRRecomp", "[driver] dxvk-only-v2 backend=dxvk-2.7.1 driver=" + vkMode
                 + " lib=libmain no-native-fallback=1");
 
         /* Internal render resolution scaling (preserving exact device aspect ratio) */

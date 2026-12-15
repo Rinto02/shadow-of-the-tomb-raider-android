@@ -1,4 +1,4 @@
-// wsi_android.cpp - DXVK 3.2.1 Android WSI backend for SOTTR.
+// wsi_android.cpp - DXVK 2.7.1 Android WSI backend for SOTTR.
 //
 // Copied into the fetched DXVK tree by tools/build_dxvk_android.sh
 // as src/wsi/android/wsi_android.cpp. Adapted from the ROTTR
@@ -142,11 +142,10 @@ class AndroidWsiDriver final : public WsiDriver {
                            bool) override {
     return h == monitor() && isWindow(window);
   }
-  bool leaveFullscreenMode(HWND window, DxvkWindowState*) override {
+  bool leaveFullscreenMode(HWND window, DxvkWindowState*,
+                           bool) override {
     return isWindow(window);
   }
-  void saveWindowState(HWND, DxvkWindowState*, bool) override {}
-  void restoreWindowState(HWND, DxvkWindowState*, bool) override {}
   bool restoreDisplayMode() override { return true; }
   HMONITOR getWindowMonitor(HWND window) override {
     return isWindow(window) ? monitor() : nullptr;
