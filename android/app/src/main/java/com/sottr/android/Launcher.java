@@ -130,7 +130,7 @@ public class Launcher extends Activity {
     }
     static final String PREF_HUD = "hud_on";       // boolean, default on
     static final String PREF_PERF = "perf_tweaks"; // legacy master switch: default for the split switches below
-    static final String PREF_PERF_ASYNC = "perf_async";       // partial on 2.7.1: dxvk.numCompilerThreads 2 vs 1 (no DXVK_ASYNC)
+    static final String PREF_PERF_ASYNC = "perf_async";       // partial on 2.7.1: upstream-default compiler threads vs 1 (no DXVK_ASYNC)
     static final String PREF_PERF_AFFINITY = "perf_affinity"; // pin game threads to big cores
     static final String PREF_PERF_LATENCY = "perf_latency";   // dxgi.maxFrameLatency=1 at 30 FPS
     static final String PREF_PERF_CACHE = "perf_cache";       // partial on 2.7.1: Mesa cache size only (no DXVK on-disk cache)

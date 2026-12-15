@@ -64,12 +64,12 @@ namespace {
 // every-600-present summary) and stay ON - 2.7.1 is device-unproven and
 // a silent no-op must be impossible. Routine spam is off elsewhere
 // (DXVK_LOG_LEVEL=none, engine log.hpp gated on W64_LOG=1).
-#define WLOG(...) do { { \
-    __android_log_print(ANDROID_LOG_INFO, "SOTTRWinFG", __VA_ARGS__); \
-    std::fprintf(stderr, "[WinFG] " __VA_ARGS__); \
-    std::fprintf(stderr, "\n"); \
-    std::fflush(stderr); \
-  } } while (0)
+// proof-v2: go through w64_log_error (runtime.log + stderr + logcat),
+// never bare stderr alone -- CI126 lost every presenter line when the
+// guest _dup2()d its own log over host fd 2 (guard now in sottr_crt.c,
+// this is the belt to that braces).
+extern "C" void w64_log_error(const char* fmt, ...);
+#define WLOG(...) w64_log_error("[WinFG] " __VA_ARGS__)
 
 // HUD counters (hud-honest-v1). input = real DXVK frames whose downstream
 // vkQueuePresentKHR SUCCEEDED (counted in present_real, never at hook

@@ -901,18 +901,20 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
              * issues, no SOTTR profile asks for it. GPL and every
              * other option stay upstream default.
              * Switch semantics where possible: latency as before;
-             * async on = 2 compiler threads, async off = 1
-             * (upstream workers cannot be turned off, and omitting
-             * the line would mean every core -- the opposite of the
-             * switch); cache is Mesa size only, in the env above. */
+             * async on = NO numCompilerThreads line (proof-v2: the
+             * ROTTR core-only default -- CI126 capped cold 2.7.1
+             * shader compilation at 2 threads with no DXVK cache,
+             * the slow/black first boot; upstream default uses the
+             * cores the process is allowed), async off = 1;
+             * cache is Mesa size only, in the env above. */
             fprintf(cf,
                 "d3d11.disableMsaa = True\n"
                 "d3d11.floatControls = False\n"
                 "d3d11.invariantPosition = False\n"
-                "dxgi.maxFrameLatency = %d\n"
-                "dxvk.numCompilerThreads = %d\n",
-                (fcap0 <= 30 && perf_on("W64_PERF_LATENCY")) ? 1 : 2, /* latency switch: 1 at 30 = tighter pacing */
-                perf_on("W64_PERF_ASYNC") ? 2 : 1);
+                "dxgi.maxFrameLatency = %d\n",
+                (fcap0 <= 30 && perf_on("W64_PERF_LATENCY")) ? 1 : 2); /* latency switch: 1 at 30 = tighter pacing */
+            if (!perf_on("W64_PERF_ASYNC"))
+                fprintf(cf, "dxvk.numCompilerThreads = 1\n");
             if (is_panvk) {
                 fprintf(cf, "dxgi.maxDeviceMemory = 1536\n");
             } else if (low_ram0) {
@@ -930,10 +932,10 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
      * log or user report has to guess whether a switch ran. A
      * debug-property DXVK_CONFIG_FILE wins over our conf, and then
      * the profile values are honestly unknown, not claimed. */
-    w64_log_error("[dxvk] dxvk-only-v2 switches async=partial (W64_PERF_ASYNC=%d -> dxvk.numCompilerThreads=%d; no DXVK_ASYNC in 2.7.1, upstream compiler workers always run) "
+    w64_log_error("[dxvk] dxvk-only-v2 proof-v2 switches async=partial (W64_PERF_ASYNC=%d -> compiler-threads=%s; no DXVK_ASYNC in 2.7.1, upstream compiler workers always run) "
                   "cache=partial (W64_PERF_CACHE=%d -> Mesa cache size only; no DXVK shader/state cache, no VkPipelineCache in 2.7.1, namespace=%s) "
                   "%s %s relaxed-barriers=upstream-default dropped-dead=dxvk.enableStateCache,dxvk.maxChunkSize config=%s",
-                  perf_on("W64_PERF_ASYNC"), perf_on("W64_PERF_ASYNC") ? 2 : 1,
+                  perf_on("W64_PERF_ASYNC"), perf_on("W64_PERF_ASYNC") ? "upstream-default" : "1",
                   perf_on("W64_PERF_CACHE"), dxvk_ns,
                   sottr_conf_written ? "float-controls=off-sottr-profile" : "float-controls=unknown-not-written",
                   sottr_conf_written ? "invariant-position=off-sottr-profile" : "invariant-position=unknown-not-written",
@@ -948,7 +950,8 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     if (rs) sscanf(rs, "%dx%d", &g_sw, &g_sh);
     if (g_sw < g_sh) { int t = g_sw; g_sw = g_sh; g_sh = t; }
     const char *fps_env = getenv("W64_FPS_CAP");
-    int fps_cap = (fps_env && atoi(fps_env) == 30) ? 30 : 60;
+    int fps_cap = fps_env ? atoi(fps_env) : 60;
+    if (fps_cap != 30 && fps_cap != 60 && fps_cap != 90 && fps_cap != 120) fps_cap = 60;
     const char *preset = getenv("W64_GFX_PRESET");
     if (!preset || !*preset) preset = "balanced";
     w64_user32_set_screen(g_sw, g_sh);

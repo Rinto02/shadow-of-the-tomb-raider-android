@@ -139,7 +139,15 @@ void* hp_wsi_set_window(ANativeWindow* window) {
       if (g_screen_fixed) {
         uint32_t gw = g_screen_w, gh = g_screen_h;
         surface_size(&gw, &gh);
-        ANativeWindow_setBuffersGeometry(window, (int32_t)gw, (int32_t)gh, 0);
+        int geo = ANativeWindow_setBuffersGeometry(window, (int32_t)gw, (int32_t)gh, 0);
+        // proof-v2: baseline (Win-FG/upscale off) is a pure GIPA
+        // pass-through, so this host line is its swapchain-geometry
+        // proof: DXVK's surface currentExtent comes from these
+        // buffers. Sparse, always exported.
+        w64_log_error("[wsi] proof-v2 surface buffers=%ux%u screen=%ux%u geometry=%d window=%dx%d",
+                      gw, gh, g_screen_w, g_screen_h, geo,
+                      ANativeWindow_getWidth(window),
+                      ANativeWindow_getHeight(window));
       }
       else {
         g_screen_w = (uint32_t)ANativeWindow_getWidth(window);

@@ -899,12 +899,33 @@ extern "C" int32_t hp_native_present(int kind, void* self, uint64_t fn, uint32_t
             sc2->Release();
         }
     }
-    if (n == 1 || n == 100 || n == 1000) w64_log("[dxgi] %lu presents", n);
-    static struct timespec t0;
-    if (n % 300 == 1) {
-        struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
-        if (n > 1) w64_log("[dxgi] %.1f fps", 300.0 / ((t.tv_sec - t0.tv_sec) + (t.tv_nsec - t0.tv_nsec) / 1e9));
-        t0 = t;
-    }
+    { /* proof-v2: sparse, ALWAYS exported (w64_log_error, not gated
+       * w64_log). CI126 first boot was black with no present line at
+       * all, so cold-compile vs never-presented was undecidable.
+       * First real present, first S_OK, then one measured summary
+       * per 600 S_OK presents; black-screen hang = line 1 absent or
+       * summaries stop, slow compile = long gap before first S_OK. */
+      static unsigned long ok = 0;
+      static uint64_t t_first = 0, t_win = 0;
+      if (!(flags & DXGI_PRESENT_TEST)) {
+          uint64_t now = mono_ns();
+          if (!t_first) {
+              t_first = t_win = now;
+              w64_log_error("[dxgi] proof-v2 first-present hr=%#x sync=%u flags=%#x render=%s surface=%s winfg=%s upscale=%s",
+                            unsigned(hr), sync, flags,
+                            getenv("W64_RENDER_SIZE") ? getenv("W64_RENDER_SIZE") : "<unset>",
+                            getenv("SOTTR_SURFACE_SIZE") ? getenv("SOTTR_SURFACE_SIZE") : "<render>",
+                            getenv("SOTTR_WINFG") ? getenv("SOTTR_WINFG") : "<unset>",
+                            getenv("SOTTR_UPSCALE") ? getenv("SOTTR_UPSCALE") : "<unset>");
+          }
+          if (hr == S_OK && ++ok == 1)
+              w64_log_error("[dxgi] proof-v2 first-ok-present after=%.2fs presents=%lu",
+                            (now - t_first) / 1e9, n);
+          if (hr == S_OK && ok && ok % 600 == 0) {
+              w64_log_error("[dxgi] proof-v2 summary ok=%lu presents=%lu bad=%lu window-fps=%.1f",
+                            ok, n, bad, now > t_win ? 600.0 / ((now - t_win) / 1e9) : 0.0);
+              t_win = now;
+          }
+      } }
     return hr;
 }
