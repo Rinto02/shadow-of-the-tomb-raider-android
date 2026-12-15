@@ -795,11 +795,8 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
          * log: two launches, only the second one's marker survived). */
         if (freopen(errp, "a", stderr)) setvbuf(stderr, NULL, _IOLBF, 0);
     }
-    fprintf(stderr, "===== launch =====
-[WinFG] SDL_main start SOTTR_WINFG=%s SOTTR_UPSCALE=%s SOTTR_SURFACE_SIZE=%s
-"
-                    "[input] sottr-y-map-fix-v1 hw-y=xinput-only touch-y=xinput-only other-mirrors=kept
-",
+    fprintf(stderr, "===== launch =====\n[WinFG] SDL_main start SOTTR_WINFG=%s SOTTR_UPSCALE=%s SOTTR_SURFACE_SIZE=%s\n"
+                    "[input] sottr-y-map-fix-v1 hw-y=xinput-only touch-y=xinput-only other-mirrors=kept\n",
             getenv("SOTTR_WINFG") ? getenv("SOTTR_WINFG") : "<unset>",
             getenv("SOTTR_UPSCALE") ? getenv("SOTTR_UPSCALE") : "<unset>",
             getenv("SOTTR_SURFACE_SIZE") ? getenv("SOTTR_SURFACE_SIZE") : "<unset>");
