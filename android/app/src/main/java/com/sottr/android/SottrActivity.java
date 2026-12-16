@@ -83,7 +83,11 @@ public class SottrActivity extends SDLActivity {
     private final Runnable touchStartupConfirm = () -> refreshTouchVisibility("startup-confirm");
 
     private void touchLog(String s) {
-        if (!Launcher.LOG) return; // loggers-off-v1
+        // sparse-proof-v1: bounded pad/touch proof always exported
+        // (trigger transitions capped at 24, visibility is event-only);
+        // everything else stays behind W64_LOG=1.
+        if (!Launcher.LOG && !s.contains("hw-pad-xinput-only-v2 trigger-fallback")
+                && !s.contains("touch-gamepad-hide-v1")) return;
         android.util.Log.i("SOTTRRecomp", s);
         try { nativeTouchLog(s); } catch (Throwable ignored) { }
     }

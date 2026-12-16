@@ -34,7 +34,15 @@ extern uint64_t es3_eh_image_base;
  * rumble/mouse/language diagnostics) are also dropped unless
  * W64_LOG=1. Crash/fatal paths force logging, so backtraces and the
  * fatal AOT miss survive; sparse named failures below survive too.
- * Launch separator/identity and last_diag.txt are written separately. */
+ * Launch separator/identity and last_diag.txt are written separately.
+ * sparse-proof-v1 (issue #2, 2026-12-16): loggers-off-v1 also dropped
+ * the BOUNDED proof that was designed always-exported, so a v1.2.0
+ * reporter log (System DXVK 2.7.1, Adreno 830, two launches, no
+ * crash/error) could not distinguish rendered vs black vs hung vs
+ * controls. The one-shot/bounded lines below survive again: first
+ * present + first S_OK + one summary per 600 S_OK presents, the
+ * handful of create-device calls, and bounded pad trigger/button
+ * proof. Routine per-frame/presenter/graphics spam stays gated. */
 static pthread_mutex_t g_log_mu = PTHREAD_MUTEX_INITIALIZER;
 static FILE *g_logf;
 static int g_log_verbose = -1;
@@ -102,6 +110,16 @@ void w64_log(const char *fmt, ...)
 
 static int log_routine_diag(const char *fmt)
 {
+    /* sparse-proof-v1: bounded proof, never routine spam (above). */
+    static const char *const always[] = {
+        "proof-v2 first-present", "proof-v2 first-ok-present",
+        "proof-v2 summary", "dxvk-only-v2 create-device",
+        "hw-pad-xinput-only-v2 trigger-proof",
+        "hw-pad-xinput-only-v2 first-button",
+        "hw-pad-xinput-only-v2 unmapped-sdl-button",
+    };
+    for (size_t i = 0; i < sizeof always / sizeof *always; i++)
+        if (strstr(fmt, always[i])) return 0;
     static const char *const markers[] = {
         "proof-v2", "hw-pad-xinput-only-v2", "[WinFG]", "[driver]",
         "dxvk-only-v2", "[wsi]", "[gfx]", "[rumble]", "[input]",

@@ -394,7 +394,12 @@ void hp_dxvk_log(int level, const char *line)
      * release floor is error; W64_LOG=1 restores info, HP_DXVK_LOG overrides. */
     if (min < 0) { const char *e = getenv("HP_DXVK_LOG"); const char *v = getenv("W64_LOG");
         min = e && *e ? atoi(e) : (v && *v && strcmp(v, "0") ? 2 : 4); } /* 2=info 3=warn 4=error */
-    if (level >= min) w64_log_error("[dxvk] %s", line);
+    /* sparse-proof-v1: DXVK device compatibility is info-level and
+     * one-shot; without it a release log cannot name an unsupported
+     * or skipped driver. Only these three lines, no feature dump. */
+    if (level >= min || strstr(line, "Found device:") ||
+        strstr(line, "Skipping:") || strstr(line, "Creating device:"))
+        w64_log_error("[dxvk] %s", line);
 #else
     (void)level; (void)line;
 #endif

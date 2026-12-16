@@ -273,6 +273,7 @@ jobs:
           grep -m1 -F 'proof-v2 first-present hr=' /tmp/libmain.strings
           grep -m1 -F 'proof-v2 first-ok-present' /tmp/libmain.strings
           grep -m1 -F 'proof-v2 summary ok=' /tmp/libmain.strings
+          grep -m1 -F 'sparse-proof-v1=present+device+input' /tmp/libmain.strings
           grep -m1 -F 'proof-v2 surface buffers=' /tmp/libmain.strings
           grep -m1 -F 'proof-v2 switches async=partial' /tmp/libmain.strings
           grep -m1 -F 'upstream-default' /tmp/libmain.strings

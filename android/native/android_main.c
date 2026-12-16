@@ -818,7 +818,7 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
         if (freopen(errp, "a", stderr)) setvbuf(stderr, NULL, _IOLBF, 0);
     }
     fprintf(stderr, "===== launch =====\n[WinFG] SDL_main start SOTTR_WINFG=%s SOTTR_UPSCALE=%s SOTTR_SURFACE_SIZE=%s\n"
-                    "[input] hw-pad-xinput-only-v2 keyboard-mirror=0 gamepad-back-esc=0 trigger-fallback=android-key+axis sdl-axis=kept touch-nav=kept\n",
+                    "[input] hw-pad-xinput-only-v2 keyboard-mirror=0 gamepad-back-esc=0 trigger-fallback=android-key+axis sdl-axis=kept touch-nav=kept sparse-proof-v1=present+device+input\n",
             getenv("SOTTR_WINFG") ? getenv("SOTTR_WINFG") : "<unset>",
             getenv("SOTTR_UPSCALE") ? getenv("SOTTR_UPSCALE") : "<unset>",
             getenv("SOTTR_SURFACE_SIZE") ? getenv("SOTTR_SURFACE_SIZE") : "<unset>");
