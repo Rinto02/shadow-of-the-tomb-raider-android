@@ -243,6 +243,7 @@ typedef struct { uint16_t buttons; uint8_t lt, rt; int16_t lx, ly, rx, ry; } pad
 static SDL_Gamepad *g_pads[MAX_HW_PADS];
 static pad_state_t  g_hw_pads[MAX_HW_PADS];
 static pad_state_t  g_vpad;
+static uint8_t g_android_lt, g_android_rt; /* hw-pad-xinput-only-v2 Android key/axis fallback */
 static pthread_mutex_t g_pad_mu = PTHREAD_MUTEX_INITIALIZER;
 static int g_sw, g_sh;
 
@@ -283,6 +284,8 @@ static void pad_publish(void)
         hw.rx = pick_axis(hw.rx, g_hw_pads[i].rx);
         hw.ry = pick_axis(hw.ry, g_hw_pads[i].ry);
     }
+    if (g_android_lt > hw.lt) hw.lt = g_android_lt;
+    if (g_android_rt > hw.rt) hw.rt = g_android_rt;
     #define PICK(f) (g_vpad.f ? g_vpad.f : hw.f)
     w64_xinput_set(0, 1, hw.buttons | g_vpad.buttons,
                    hw.lt > g_vpad.lt ? hw.lt : g_vpad.lt,
@@ -308,7 +311,7 @@ static uint16_t xbutton(int b)
 
 static int16_t inv(int16_t v) { return v == -32768 ? 32767 : (int16_t)-v; }
 
-/* hw-pad-xinput-only-v1 (issue #2, AYN Thor): a hardware pad is
+/* hw-pad-xinput-only-v2 (issue #2, AYN Thor): a hardware pad is
  * XInput/WGI bits and axes ONLY. The old keyboard mirror made one press
  * do two jobs: B also sent Esc, so crouch paused the game; A/Menu, D-pad,
  * X, shoulders, sticks and View had the same overlap class. ROTTR deleted
@@ -316,12 +319,12 @@ static int16_t inv(int16_t v) { return v == -32768 ? 32767 : (int16_t)-v; }
  * the NxApp/profile dialogs are auto-Enter pulsed in user32.c, the game
  * polls XInput/WGI, and touch NAV keeps its own Enter/Esc/arrows.
  *
- * LT/RT cause is NOT proven by the issue log (it contains no trigger
- * events), so no guessed remap is added. This bounded proof records the
- * first nonzero SDL trigger axis and pressed/released transitions through
- * w64_log_error (runtime.log FILE*, errors-only safe); SottrActivity adds
- * the matching Android L2/R2 key and raw-axis first-event lines. Together
- * they separate Android-not-reporting, SDL-mapping, and game-side cases. */
+ * LT/RT (v2): the old log had no trigger events and SDL does not
+ * guarantee Android L2/R2 keys or raw axes reach its gamepad mapping,
+ * so SottrActivity also merges standard Android keys/axes (analog axis
+ * wins per device once seen; Z/RZ only when RX+RY exist). Events are
+ * never consumed, this SDL analog path stays, and bounded proof lines
+ * name the source and XInput value. */
 static void trigger_proof(int slot, int side, int16_t raw, uint8_t value)
 {
     static int seen_nonzero[2], pressed[2];
@@ -329,13 +332,13 @@ static void trigger_proof(int slot, int side, int16_t raw, uint8_t value)
     int now = value > 30;
     if (value && !seen_nonzero[side]) {
         seen_nonzero[side] = 1;
-        w64_log_error("[input] hw-pad-xinput-only-v1 trigger-proof sdl-axis first-nonzero side=%s slot=%d raw=%d xinput=%u",
+        w64_log_error("[input] hw-pad-xinput-only-v2 trigger-proof sdl-axis first-nonzero side=%s slot=%d raw=%d xinput=%u",
                       side ? "RT" : "LT", slot, raw, value);
     }
     if (now != pressed[side]) {
         pressed[side] = now;
         if (lines++ < 24)
-            w64_log_error("[input] hw-pad-xinput-only-v1 trigger-proof sdl-axis transition side=%s slot=%d raw=%d xinput=%u pressed=%d",
+            w64_log_error("[input] hw-pad-xinput-only-v2 trigger-proof sdl-axis transition side=%s slot=%d raw=%d xinput=%u pressed=%d",
                           side ? "RT" : "LT", slot, raw, value, now);
     }
 }
@@ -398,10 +401,10 @@ static void gamepad_event(const SDL_Event *e)
         if (e->gbutton.down) g_hw_pads[s].buttons |= m; else g_hw_pads[s].buttons &= (uint16_t)~m;
         pthread_mutex_unlock(&g_pad_mu);
         if (m) { static int seen; if (!seen) { seen = 1;
-            w64_log_error("[input] hw-pad-xinput-only-v1 first-button slot=%d sdl=%d bit=%#x down=%d keyboard-mirror=0",
+            w64_log_error("[input] hw-pad-xinput-only-v2 first-button slot=%d sdl=%d bit=%#x down=%d keyboard-mirror=0",
                           s, (int)e->gbutton.button, m, e->gbutton.down ? 1 : 0); } }
         else { static unsigned n; if (n++ < 8)
-            w64_log_error("[input] hw-pad-xinput-only-v1 unmapped-sdl-button slot=%d sdl=%d down=%d",
+            w64_log_error("[input] hw-pad-xinput-only-v2 unmapped-sdl-button slot=%d sdl=%d down=%d",
                           s, (int)e->gbutton.button, e->gbutton.down ? 1 : 0); }
         break;
     }
@@ -437,6 +440,7 @@ static void clear_held_input(void)
     pthread_mutex_lock(&g_pad_mu);
     memset(&g_vpad, 0, sizeof g_vpad);
     memset(g_hw_pads, 0, sizeof g_hw_pads);
+    g_android_lt = g_android_rt = 0;
     pthread_mutex_unlock(&g_pad_mu);
     w64_user32_clear_input();
     pad_publish();
@@ -512,6 +516,16 @@ JNIEXPORT void JNICALL Java_com_sottr_android_SottrActivity_nativeSetPad(JNIEnv 
     pthread_mutex_lock(&g_pad_mu);
     g_vpad.buttons = (uint16_t)buttons; g_vpad.lt = (uint8_t)lt; g_vpad.rt = (uint8_t)rt;
     g_vpad.lx = (int16_t)lx; g_vpad.ly = (int16_t)ly; g_vpad.rx = (int16_t)rx; g_vpad.ry = (int16_t)ry;
+    pthread_mutex_unlock(&g_pad_mu);
+    pad_publish();
+}
+
+JNIEXPORT void JNICALL Java_com_sottr_android_SottrActivity_nativeSetHardwareTriggers(JNIEnv *env, jclass cls, jint lt, jint rt)
+{
+    (void)env; (void)cls;
+    pthread_mutex_lock(&g_pad_mu);
+    g_android_lt = (uint8_t)(lt < 0 ? 0 : lt > 255 ? 255 : lt);
+    g_android_rt = (uint8_t)(rt < 0 ? 0 : rt > 255 ? 255 : rt);
     pthread_mutex_unlock(&g_pad_mu);
     pad_publish();
 }
@@ -804,7 +818,7 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
         if (freopen(errp, "a", stderr)) setvbuf(stderr, NULL, _IOLBF, 0);
     }
     fprintf(stderr, "===== launch =====\n[WinFG] SDL_main start SOTTR_WINFG=%s SOTTR_UPSCALE=%s SOTTR_SURFACE_SIZE=%s\n"
-                    "[input] hw-pad-xinput-only-v1 keyboard-mirror=0 gamepad-back-esc=0 trigger-proof=java-key+java-axis+sdl-axis touch-nav=kept\n",
+                    "[input] hw-pad-xinput-only-v2 keyboard-mirror=0 gamepad-back-esc=0 trigger-fallback=android-key+axis sdl-axis=kept touch-nav=kept\n",
             getenv("SOTTR_WINFG") ? getenv("SOTTR_WINFG") : "<unset>",
             getenv("SOTTR_UPSCALE") ? getenv("SOTTR_UPSCALE") : "<unset>",
             getenv("SOTTR_SURFACE_SIZE") ? getenv("SOTTR_SURFACE_SIZE") : "<unset>");
@@ -829,7 +843,7 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     /* Append with separator instead of unlink: keep previous launch. */
     { FILE *lf = fopen(logp, "a"); if (lf) { fputs("===== launch =====\n", lf); fclose(lf); } }
     setenv("W64_LOGFILE", logp, 0);
-    w64_log_error("[input] hw-pad-xinput-only-v1 keyboard-mirror=0 gamepad-back-esc=0 trigger-proof=java-key+java-axis+sdl-axis touch-nav=kept");
+    w64_log_error("[input] hw-pad-xinput-only-v2 keyboard-mirror=0 gamepad-back-esc=0 trigger-fallback=android-key+axis sdl-axis=kept touch-nav=kept");
     if (getenv("W64_TRACE")) w64_trace = atoi(getenv("W64_TRACE"));
     { extern int g_eh_trace; if (getenv("W64_EH_TRACE")) g_eh_trace = 1; }
     if (chdir(w64_gamedir)) {}
