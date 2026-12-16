@@ -4,6 +4,8 @@
 
 # Shadow of the Tomb Raider — Android ARM64 (AOT)
 
+**Player Wiki: https://github.com/Rinto02/shadow-of-the-tomb-raider-android/wiki** · Latest release: v1.2.0 (modern-dxvk branch, DXVK 2.7.1 only, AOT only)
+
 **[Deutsch (README.de.md)](README.de.md)**
 
 A native Android ARM64 port-in-progress of **Shadow of the Tomb Raider** (PC Steam, AppID `750920`, DirectX 11) built on **on-device precompiled AOT only** (x86-64 → ARM64 Cranelift, compiled on your phone from your own copy before the game starts — **not Lazy JIT, no JIT during gameplay**) plus a clean-room Win64 runtime and DXVK-Native. No Wine, no Box64, no x86 emulator, and **zero copyrighted game files** in this repository or the APK — you supply your own legally owned PC copy.
