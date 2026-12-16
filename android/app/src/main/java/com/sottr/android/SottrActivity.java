@@ -84,6 +84,42 @@ public class SottrActivity extends SDLActivity {
         try { nativeTouchLog(s); } catch (Throwable ignored) { }
     }
 
+    // hw-pad-xinput-only-v1 trigger proof: bounded Android-side evidence,
+    // never consumes or remaps an event. The issue #2 log had no trigger
+    // events; these lines show whether the pad reports L2/R2 keys and/or
+    // raw trigger axes before SDL maps them.
+    private int triggerKeyProofLines;
+    private final boolean[] triggerAxisSeen = new boolean[6];
+    private void triggerKeyProof(KeyEvent event) {
+        int kc = event.getKeyCode();
+        if ((kc != KeyEvent.KEYCODE_BUTTON_L2 && kc != KeyEvent.KEYCODE_BUTTON_R2)
+                || event.getRepeatCount() != 0 || triggerKeyProofLines >= 16) return;
+        triggerKeyProofLines++;
+        InputDevice d = event.getDevice();
+        touchLog("[input] hw-pad-xinput-only-v1 trigger-proof java-key side="
+                + (kc == KeyEvent.KEYCODE_BUTTON_L2 ? "LT" : "RT")
+                + " action=" + event.getAction() + " device=" + event.getDeviceId()
+                + " name=\"" + (d != null ? d.getName() : "?") + "\""
+                + " sources=0x" + Integer.toHexString(event.getSource()));
+    }
+    private void triggerAxisProof(MotionEvent event) {
+        if ((event.getSource() & InputDevice.SOURCE_CLASS_JOYSTICK) == 0) return;
+        int[] axes = { MotionEvent.AXIS_LTRIGGER, MotionEvent.AXIS_RTRIGGER,
+                MotionEvent.AXIS_BRAKE, MotionEvent.AXIS_GAS,
+                MotionEvent.AXIS_Z, MotionEvent.AXIS_RZ };
+        String[] names = { "LTRIGGER", "RTRIGGER", "BRAKE", "GAS", "Z", "RZ" };
+        for (int i = 0; i < axes.length; i++) {
+            if (triggerAxisSeen[i]) continue;
+            float v = event.getAxisValue(axes[i]);
+            if (Math.abs(v) <= 0.05f) continue;
+            triggerAxisSeen[i] = true;
+            InputDevice d = event.getDevice();
+            touchLog("[input] hw-pad-xinput-only-v1 trigger-proof java-axis first-nonzero axis="
+                    + names[i] + " value=" + v + " device=" + event.getDeviceId()
+                    + " name=\"" + (d != null ? d.getName() : "?") + "\"");
+        }
+    }
+
     /** touch-gamepad-hide-v1: event-driven, no polling. Touch always
      *  on from start; hide only while a real external pad is present,
      *  restore on disconnect. HUD/notification stay. */
@@ -552,7 +588,13 @@ public class SottrActivity extends SDLActivity {
 
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
         int kc = event.getKeyCode();
-        if (kc == KeyEvent.KEYCODE_BACK) {
+        triggerKeyProof(event);
+        // hw-pad-xinput-only-v1: only phone system Back sends Esc; a
+        // gamepad/joystick BACK/B falls through to SDL as a pad button.
+        InputDevice dev = event.getDevice();
+        boolean padSource = (((event.getSource()) | (dev != null ? dev.getSources() : 0))
+                & (InputDevice.SOURCE_GAMEPAD | InputDevice.SOURCE_JOYSTICK)) != 0;
+        if (kc == KeyEvent.KEYCODE_BACK && !padSource) {
             if (event.getAction() == KeyEvent.ACTION_DOWN) nativeKey(0x1B /* VK_ESCAPE */, true);
             else if (event.getAction() == KeyEvent.ACTION_UP) nativeKey(0x1B /* VK_ESCAPE */, false);
             return true;
@@ -561,6 +603,7 @@ public class SottrActivity extends SDLActivity {
     }
 
     @Override public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        triggerAxisProof(event);
         return super.dispatchGenericMotionEvent(event);
     }
 

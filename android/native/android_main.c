@@ -298,37 +298,35 @@ static uint16_t xbutton(int b)
 
 static int16_t inv(int16_t v) { return v == -32768 ? 32767 : (int16_t)-v; }
 
-/* Mirror hardware-pad buttons to keyboard too, same map as PadView.KEY_MAP,
- * so early keyboard-only dialogs register a real controller as well.
- * A/Menu share Enter: track the merged hw button mask for that VK.
- * Y is deliberately NOT mirrored (sottr-y-map-fix-v1): device-checked
- * 2026-12-15, Y sent XInput Y + Tab, so the gameplay action also opened
- * the map. Y is XInput/WGI only now; the map stays on View. Every other
- * mirror is untouched: the user checked B and the menus working in
- * SOTTR, and early dialogs may still rely on them. */
-static uint16_t g_hw_btn_mask;
-static void hw_pad_key(uint16_t bit, int down)
+/* hw-pad-xinput-only-v1 (issue #2, AYN Thor): a hardware pad is
+ * XInput/WGI bits and axes ONLY. The old keyboard mirror made one press
+ * do two jobs: B also sent Esc, so crouch paused the game; A/Menu, D-pad,
+ * X, shoulders, sticks and View had the same overlap class. ROTTR deleted
+ * this mirror and the user device-confirmed its pad fixed. No exception:
+ * the NxApp/profile dialogs are auto-Enter pulsed in user32.c, the game
+ * polls XInput/WGI, and touch NAV keeps its own Enter/Esc/arrows.
+ *
+ * LT/RT cause is NOT proven by the issue log (it contains no trigger
+ * events), so no guessed remap is added. This bounded proof records the
+ * first nonzero SDL trigger axis and pressed/released transitions through
+ * w64_log_error (runtime.log FILE*, errors-only safe); SottrActivity adds
+ * the matching Android L2/R2 key and raw-axis first-event lines. Together
+ * they separate Android-not-reporting, SDL-mapping, and game-side cases. */
+static void trigger_proof(int slot, int side, int16_t raw, uint8_t value)
 {
-    static const struct { uint16_t bit; int vk; } map[] = {
-        {0x1000,0x0D},{0x0010,0x0D},{0x2000,0x1B},                 /* A Menu=Enter B=Esc */
-        {0x0001,0x26},{0x0002,0x28},{0x0004,0x25},{0x0008,0x27},   /* D-Pad arrows */
-        {0x4000,0x52},{0x0100,0x51},{0x0200,0x45},                 /* X=R LB=Q RB=E (Y: no Tab) */
-        {0x0040,0x10},{0x0080,0x43},{0x0020,0x4D},                 /* LS=Shift RS=C View=M */
-    };
-    uint16_t prev = g_hw_btn_mask;
-    if (down) g_hw_btn_mask |= bit; else g_hw_btn_mask &= (uint16_t)~bit;
-    for (unsigned i = 0; i < sizeof map / sizeof *map; i++) {
-        if (map[i].vk == 0x0D && map[i].bit != 0x1000) continue;   /* Enter once */
-        int vk_down = 0, vk_was = 0;
-        for (unsigned j = 0; j < sizeof map / sizeof *map; j++) {
-            if (map[j].vk != map[i].vk) continue;
-            if (g_hw_btn_mask & map[j].bit) vk_down = 1;
-            if (prev & map[j].bit) vk_was = 1;
-        }
-        if (vk_down != vk_was) {
-            w64_log("[input] hw pad->key vk=%#x down=%d (bit=%#x)", map[i].vk, vk_down, bit);
-            w64_user32_key(map[i].vk, vk_down);
-        }
+    static int seen_nonzero[2], pressed[2];
+    static unsigned lines;
+    int now = value > 30;
+    if (value && !seen_nonzero[side]) {
+        seen_nonzero[side] = 1;
+        w64_log_error("[input] hw-pad-xinput-only-v1 trigger-proof sdl-axis first-nonzero side=%s slot=%d raw=%d xinput=%u",
+                      side ? "RT" : "LT", slot, raw, value);
+    }
+    if (now != pressed[side]) {
+        pressed[side] = now;
+        if (lines++ < 24)
+            w64_log_error("[input] hw-pad-xinput-only-v1 trigger-proof sdl-axis transition side=%s slot=%d raw=%d xinput=%u pressed=%d",
+                          side ? "RT" : "LT", slot, raw, value, now);
     }
 }
 
@@ -388,23 +386,34 @@ static void gamepad_event(const SDL_Event *e)
         pthread_mutex_lock(&g_pad_mu);
         if (e->gbutton.down) g_hw_pads[s].buttons |= m; else g_hw_pads[s].buttons &= (uint16_t)~m;
         pthread_mutex_unlock(&g_pad_mu);
-        if (m) hw_pad_key(m, e->gbutton.down ? 1 : 0);
+        if (m) { static int seen; if (!seen) { seen = 1;
+            w64_log_error("[input] hw-pad-xinput-only-v1 first-button slot=%d sdl=%d bit=%#x down=%d keyboard-mirror=0",
+                          s, (int)e->gbutton.button, m, e->gbutton.down ? 1 : 0); } }
+        else { static unsigned n; if (n++ < 8)
+            w64_log_error("[input] hw-pad-xinput-only-v1 unmapped-sdl-button slot=%d sdl=%d down=%d",
+                          s, (int)e->gbutton.button, e->gbutton.down ? 1 : 0); }
         break;
     }
     case SDL_EVENT_GAMEPAD_AXIS_MOTION: {
         int s = find_pad_slot(e->gaxis.which);
         if (s < 0) return;
         int16_t v = e->gaxis.value;
+        int trigger_side = -1; uint8_t trigger_value = 0;
         pthread_mutex_lock(&g_pad_mu);
         switch (e->gaxis.axis) {
         case SDL_GAMEPAD_AXIS_LEFTX: g_hw_pads[s].lx = v; break;
         case SDL_GAMEPAD_AXIS_LEFTY: g_hw_pads[s].ly = inv(v); break;
         case SDL_GAMEPAD_AXIS_RIGHTX: g_hw_pads[s].rx = v; break;
         case SDL_GAMEPAD_AXIS_RIGHTY: g_hw_pads[s].ry = inv(v); break;
-        case SDL_GAMEPAD_AXIS_LEFT_TRIGGER: g_hw_pads[s].lt = (uint8_t)(v > 0 ? v >> 7 : 0); break;
-        case SDL_GAMEPAD_AXIS_RIGHT_TRIGGER: g_hw_pads[s].rt = (uint8_t)(v > 0 ? v >> 7 : 0); break;
+        case SDL_GAMEPAD_AXIS_LEFT_TRIGGER:
+            g_hw_pads[s].lt = (uint8_t)(v > 0 ? v >> 7 : 0);
+            trigger_side = 0; trigger_value = g_hw_pads[s].lt; break;
+        case SDL_GAMEPAD_AXIS_RIGHT_TRIGGER:
+            g_hw_pads[s].rt = (uint8_t)(v > 0 ? v >> 7 : 0);
+            trigger_side = 1; trigger_value = g_hw_pads[s].rt; break;
         }
         pthread_mutex_unlock(&g_pad_mu);
+        if (trigger_side >= 0) trigger_proof(s, trigger_side, v, trigger_value);
         break;
     }
     default: return;
@@ -834,7 +843,7 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
      * process actually received (2026-12-13 ZeroFG crash log had no
      * SOTTRZeroFG line, so hook-vs-env could not be separated). */
     fprintf(stderr, "===== launch =====\n[SOTTRZeroFG] SDL_main start SOTTR_ZEROFG=%s\n"
-                    "[input] sottr-y-map-fix-v1 hw-y=xinput-only touch-y=xinput-only other-mirrors=kept\n",
+                    "[input] hw-pad-xinput-only-v1 keyboard-mirror=0 gamepad-back-esc=0 trigger-proof=java-key+java-axis+sdl-axis touch-nav=kept\n",
             getenv("SOTTR_ZEROFG") ? getenv("SOTTR_ZEROFG") : "<unset>");
     fflush(stderr);
     /* Release logging is errors-only (v1.0.2): DXVK info/warn was forced
@@ -861,6 +870,7 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     /* Append with separator instead of unlink: keep previous launch. */
     { FILE *lf = fopen(logp, "a"); if (lf) { fputs("===== launch =====\n", lf); fclose(lf); } }
     setenv("W64_LOGFILE", logp, 0);
+    w64_log_error("[input] hw-pad-xinput-only-v1 keyboard-mirror=0 gamepad-back-esc=0 trigger-proof=java-key+java-axis+sdl-axis touch-nav=kept");
     { const char *z = getenv("SOTTR_ZEROFG");
       if (z && (z[0] == '2' || z[0] == '3' || z[0] == '4')) {
         extern void sottr_zerofg_reset(void);

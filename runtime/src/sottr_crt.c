@@ -277,7 +277,18 @@ static void get_stream_buffer_pointers_(CPU *c)
     if (A(3)) wr64(A(3), (uint64_t)(uintptr_t)&g_sbp_count);
     RETV();
 }
-static void dup2_(CPU *c) { RET((uint32_t)(dup2(AI(0), AI(1)) < 0 ? -1 : 0)); }
+static void dup2_(CPU *c)
+{
+    /* hw-pad-xinput-only-v1 proof safety, same guard modern proof-v2
+     * proved necessary: the game _dup2()s its own log over host fds 1/2,
+     * which would kill stderr.log. Runtime proof also uses the separate
+     * runtime.log FILE*, but the guest never gets the host std fds. */
+    if (AI(1) >= 0 && AI(1) <= 2) {
+        w64_log_error("[crt] hw-pad-xinput-only-v1 _dup2(%d, %d) refused: host std fd kept", AI(0), AI(1));
+        RET(0);
+    }
+    RET((uint32_t)(dup2(AI(0), AI(1)) < 0 ? -1 : 0));
+}
 static int g_fmode = 0x4000;    /* _O_TEXT, the CRT default */
 static void p_fmode_(CPU *c) { RET((uint64_t)(uintptr_t)&g_fmode); }
 
