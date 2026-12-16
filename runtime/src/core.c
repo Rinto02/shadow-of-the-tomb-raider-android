@@ -27,7 +27,14 @@ extern uint64_t es3_eh_image_base;
  * everything except error-looking lines unless W64_LOG=1 opts back into
  * full diagnosis (e.g. via debug.sottrrecomp.env=W64_LOG=1). The check
  * runs on the format literal before any formatting/mutex/file work, so
- * suppressed calls are near-free. w64_log_error() always emits. */
+ * suppressed calls are near-free.
+ * loggers-off-v1 (v1.2.0): routine proof/diagnostic lines that used
+ * w64_log_error() during device proving (proof-v2 summaries every 600
+ * presents, Win-FG/upscale ACTIVE/summary, graphics/driver/input/
+ * rumble/mouse/language diagnostics) are also dropped unless
+ * W64_LOG=1. Crash/fatal paths force logging, so backtraces and the
+ * fatal AOT miss survive; sparse named failures below survive too.
+ * Launch separator/identity and last_diag.txt are written separately. */
 static pthread_mutex_t g_log_mu = PTHREAD_MUTEX_INITIALIZER;
 static FILE *g_logf;
 static int g_log_verbose = -1;
@@ -93,8 +100,31 @@ void w64_log(const char *fmt, ...)
     va_end(ap);
 }
 
+static int log_routine_diag(const char *fmt)
+{
+    static const char *const markers[] = {
+        "proof-v2", "hw-pad-xinput-only-v2", "[WinFG]", "[driver]",
+        "dxvk-only-v2", "[wsi]", "[gfx]", "[rumble]", "[input]",
+        "[steam]", "[ucrt] _get_", "[crt] proof", "[dinput8]",
+        "com range", "create-device", "remote-storage-snapshot",
+    };
+    static const char *const failures[] = {
+        "FATAL", "CRASH", "FAILED", "failed", "E_FAIL", "disabled",
+        "NOT running", "lacks", "missing", "exceeds", "no device-local",
+        "no spare", "Win-FG off", "upscale off", "cannot", "error",
+    };
+    int routine = 0;
+    for (size_t i = 0; i < sizeof markers / sizeof *markers; i++)
+        if (strstr(fmt, markers[i])) { routine = 1; break; }
+    if (!routine) return 0;
+    for (size_t i = 0; i < sizeof failures / sizeof *failures; i++)
+        if (strstr(fmt, failures[i])) return 0;
+    return 1;
+}
+
 void w64_log_error(const char *fmt, ...)
 {
+    if (!g_log_force && !log_verbose() && log_routine_diag(fmt)) return;
     va_list ap;
     va_start(ap, fmt);
     log_emit(fmt, ap);

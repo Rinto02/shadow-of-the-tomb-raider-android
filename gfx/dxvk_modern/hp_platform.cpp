@@ -24,6 +24,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <dlfcn.h>
 #include <mutex>
 
@@ -198,7 +199,7 @@ void hp_wsi_pause(int paused, int wait_ms) {
 
 namespace {
 
-void cb_runtime_log(const char* line) { w64_log_error("%s", line); }
+void cb_runtime_log(const char* line) { const char* v=getenv("W64_LOG"); if (v && *v && strcmp(v,"0")) w64_log_error("%s", line); } // loggers-off-v1
 void* cb_native_window() {
   std::lock_guard<std::mutex> l(g_mu);
   return g_window;

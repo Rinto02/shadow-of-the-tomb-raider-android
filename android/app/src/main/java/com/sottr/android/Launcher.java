@@ -330,7 +330,7 @@ public class Launcher extends Activity {
         String report = "saves=private-v1 copied=" + counts[0] + " kept-newer=" + counts[1]
                 + " failed=" + counts[2] + " took=" + (System.currentTimeMillis() - t0)
                 + "ms dst=" + dst.getAbsolutePath() + " (originals untouched)";
-        android.util.Log.i("SOTTRRecomp", "[saves] " + report);
+        if (Launcher.LOG) android.util.Log.i("SOTTRRecomp", "[saves] " + report);
         try {
             java.nio.file.Files.write(new File(a.getFilesDir(), ".saves_private_v1_report").toPath(),
                     report.getBytes(StandardCharsets.UTF_8));

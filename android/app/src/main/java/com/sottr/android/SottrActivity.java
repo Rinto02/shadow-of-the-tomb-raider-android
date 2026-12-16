@@ -83,6 +83,7 @@ public class SottrActivity extends SDLActivity {
     private final Runnable touchStartupConfirm = () -> refreshTouchVisibility("startup-confirm");
 
     private void touchLog(String s) {
+        if (!Launcher.LOG) return; // loggers-off-v1
         android.util.Log.i("SOTTRRecomp", s);
         try { nativeTouchLog(s); } catch (Throwable ignored) { }
     }
@@ -471,7 +472,7 @@ public class SottrActivity extends SDLActivity {
             vibrator = null;
             Log.w("SOTTRRecomp", "[rumble] sottr-rumble-v1 vibrator lookup failed: " + t);
         }
-        Log.i("SOTTRRecomp", "[rumble] sottr-rumble-v1 vibrator=" + (vibrator != null ? 1 : 0)
+        if (Launcher.LOG) Log.i("SOTTRRecomp", "[rumble] sottr-rumble-v1 vibrator=" + (vibrator != null ? 1 : 0)
                 + " amplitude-control=" + (rumbleAmplitude ? 1 : 0)
                 + " heavy-only threshold=128");
         try {
@@ -514,7 +515,7 @@ public class SottrActivity extends SDLActivity {
         if (amp > 0 && !rumbleAmplitude) amp = 255;
         if (nativeAmp > 0 && !rumbleFirstLogged) {
             rumbleFirstLogged = true;
-            Log.i("SOTTRRecomp", "[rumble] sottr-rumble-v1 first nonzero native-amplitude="
+            if (Launcher.LOG) Log.i("SOTTRRecomp", "[rumble] sottr-rumble-v1 first nonzero native-amplitude="
                     + nativeAmp + " phone-amplitude=" + amp
                     + " amplitude-control=" + (rumbleAmplitude ? 1 : 0)
                     + " (raw motors in runtime.log first nonzero line)");
@@ -788,7 +789,7 @@ public class SottrActivity extends SDLActivity {
          * user/dxvk_cache/<key>/dxvk271), so Auto and a failed custom
          * probe can never share another driver's namespace. 2.7.1
          * has no shader-cache env; driver caches stay Mesa/System. */
-        Log.i("SOTTRRecomp", "[driver] dxvk-only-v2 backend=dxvk-2.7.1 driver=" + vkMode
+        if (Launcher.LOG) Log.i("SOTTRRecomp", "[driver] dxvk-only-v2 backend=dxvk-2.7.1 driver=" + vkMode
                 + " lib=libmain no-native-fallback=1");
 
         /* RenderRes: same source the launcher label prints. Panel-equal
@@ -813,7 +814,7 @@ public class SottrActivity extends SDLActivity {
             }
         }
         SDLSurface.setRenderSize(rs[0], rs[1]); // mouse/pen in render pixels
-        Log.i("SOTTRRecomp", "[gfx] gfx-real-v1 res=" + RenderRes.normalizeResMode(resMode)
+        if (Launcher.LOG) Log.i("SOTTRRecomp", "[gfx] gfx-real-v1 res=" + RenderRes.normalizeResMode(resMode)
                 + " render=" + rs[0] + "x" + rs[1] + " panel=" + panel[0] + "x" + panel[1]
                 + " preset=" + preset + " aa=" + aa + " motionblur=" + (motionBlur ? 1 : 0)
                 + " dof=" + (dof ? 1 : 0) + " fps=" + fpsCap

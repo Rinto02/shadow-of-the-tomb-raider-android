@@ -390,8 +390,10 @@ void hp_dxvk_log(int level, const char *line)
      * ("Found device:", "  Skipping: <reason>", "Creating device:",
      * driver/feature dump, swapchain properties) and every info site
      * is one-shot init/presenter state, so the floor is info while
-     * the 2.7.1 backend is being device-proven. HP_DXVK_LOG overrides. */
-    if (min < 0) { const char *e = getenv("HP_DXVK_LOG"); min = e && *e ? atoi(e) : 2; }   /* 2 = info, 3 = warn, 4 = error */
+     * the 2.7.1 backend was being device-proven. loggers-off-v1:
+     * release floor is error; W64_LOG=1 restores info, HP_DXVK_LOG overrides. */
+    if (min < 0) { const char *e = getenv("HP_DXVK_LOG"); const char *v = getenv("W64_LOG");
+        min = e && *e ? atoi(e) : (v && *v && strcmp(v, "0") ? 2 : 4); } /* 2=info 3=warn 4=error */
     if (level >= min) w64_log_error("[dxvk] %s", line);
 #else
     (void)level; (void)line;

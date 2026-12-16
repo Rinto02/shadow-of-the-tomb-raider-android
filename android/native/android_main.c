@@ -823,7 +823,7 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
             getenv("SOTTR_UPSCALE") ? getenv("SOTTR_UPSCALE") : "<unset>",
             getenv("SOTTR_SURFACE_SIZE") ? getenv("SOTTR_SURFACE_SIZE") : "<unset>");
     fflush(stderr);
-    /* Presenter proof lines (sparse) stay on stderr; DXVK spam off. */
+    /* loggers-off-v1: routine presenter proof gated by W64_LOG=1. */
     {
         static uint8_t altstack[1 << 16];
         stack_t ss = { .ss_sp = altstack, .ss_size = sizeof altstack };
@@ -987,9 +987,10 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     { extern void w64_seed_profile(void); w64_seed_profile(); }
     /* saves=private-v1 + remote-storage-snapshot-v1: prewarm the saves
      * snapshot off-thread long before Continue/New Game is reachable. */
-    fprintf(stderr, "[saves] saves=private-v1 dir=%s\n",
-            getenv("W64_SAVEDIR") ? getenv("W64_SAVEDIR") : "(default)");
-    fflush(stderr);
+    { const char *v = getenv("W64_LOG"); if (v && *v && strcmp(v, "0")) {
+        fprintf(stderr, "[saves] saves=private-v1 dir=%s\n",
+                getenv("W64_SAVEDIR") ? getenv("W64_SAVEDIR") : "(default)");
+        fflush(stderr); } } /* loggers-off-v1 */
     { extern void w64_remote_storage_prewarm(const char *); w64_remote_storage_prewarm("native-start"); }
 
     /* Self-describing startup diagnostic header (also persisted for 1-Tap Copy Log). */
