@@ -14,6 +14,7 @@
  */
 #define _GNU_SOURCE
 #include "w64.h"
+#include "perf_profile.h"
 #include <dlfcn.h>
 #include <link.h>
 #include <pthread.h>
@@ -26,7 +27,7 @@ int32_t hp_d3d11_create_device(void *adapter, uint32_t driver, uint32_t flags, c
                                uint32_t sdk, void **device, void *level, void **context);
 int32_t hp_dxgi_create_factory(uint32_t flags, const void *riid, void **out);
 
-enum { NK_UNKNOWN = 0, NK_GENERIC, NK_CLEAR_DSV, NK_SET_MINLOD, NK_GET_MINLOD, NK_PRESENT, NK_PRESENT1, NK_CREATE_SC, NK_CREATE_SC_HWND, NK_RESIZE_BUFFERS, NK_REG4, NK_REG8, NK_DESC_FIRST = 16 };
+enum { NK_UNKNOWN = 0, NK_GENERIC, NK_CLEAR_DSV, NK_SET_MINLOD, NK_GET_MINLOD, NK_PRESENT, NK_PRESENT1, NK_CREATE_SC, NK_CREATE_SC_HWND, NK_RESIZE_BUFFERS, NK_REG4, NK_REG8, NK_DRAW4, NK_DRAW8, NK_DISPATCH4, NK_FLUSH4, NK_DESC_FIRST = 16 };
 
 /* ---- the native images: code ranges (call targets), whole ranges (vtables) ----
  * dxvk-modern-v2 (adapted from ROTTR; its CI #36 device crash):
@@ -176,6 +177,15 @@ static int kind_of(CPU *c, uint64_t fn)
     return kind;
 }
 
+static void perf_com_done(int kind, uint64_t t0)
+{
+    if (!t0 || kind == NK_PRESENT || kind == NK_PRESENT1) return;
+    uint64_t ns = w64_perf_now_ns() - t0;
+    w64_perf_add(W64_PERF_COM, ns);
+    if (kind == NK_DRAW4 || kind == NK_DRAW8 || (kind >= 43 && kind <= 46)) w64_perf_add(W64_PERF_DRAW, ns);
+    else if (kind == NK_DISPATCH4) w64_perf_add(W64_PERF_DISPATCH, ns);
+    else if (kind == NK_FLUSH4) w64_perf_add(W64_PERF_FLUSH, ns);
+}
 typedef uint64_t (*ncall4_t)(uint64_t, uint64_t, uint64_t, uint64_t);
 typedef uint64_t (*ncall8_t)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 typedef uint64_t (*ncall_t)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
@@ -205,16 +215,19 @@ int w64_native_call_fast_r(uint64_t *r, uint64_t fn)
             if (!key) return 0; /* first call of this method: classify on full path */
         }
     }
-    if (__builtin_expect(kind == NK_REG4, 1)) {
+    uint64_t perf_t0 = w64_perf_enabled() ? w64_perf_now_ns() : 0;
+    if (__builtin_expect(kind == NK_REG4 || kind == NK_DRAW4 || kind == NK_DISPATCH4 || kind == NK_FLUSH4, 1)) {
         r[0] = ((ncall4_t)(uintptr_t)fn)(r[1], r[2], r[8], r[9]);
         r[4] += 8;
+        perf_com_done(kind, perf_t0);
         return 1;
     }
-    if (__builtin_expect(kind == NK_REG8, 0)) {
+    if (__builtin_expect(kind == NK_REG8 || kind == NK_DRAW8, 0)) {
         uint64_t sp = r[4];
         r[0] = ((ncall8_t)(uintptr_t)fn)(r[1], r[2], r[8], r[9],
                                          rd64(sp + 0x28), rd64(sp + 0x30), rd64(sp + 0x38), rd64(sp + 0x40));
         r[4] += 8;
+        perf_com_done(kind, perf_t0);
         return 1;
     }
     return 0;
@@ -223,16 +236,19 @@ int w64_native_call_fast_r(uint64_t *r, uint64_t fn)
 void w64_native_call(CPU *c, uint64_t fn)
 {
     int kind = kind_of(c, fn);
-    if (__builtin_expect(kind == NK_REG4, 1)) {
+    uint64_t perf_t0 = w64_perf_enabled() ? w64_perf_now_ns() : 0;
+    if (__builtin_expect(kind == NK_REG4 || kind == NK_DRAW4 || kind == NK_DISPATCH4 || kind == NK_FLUSH4, 1)) {
         c->rax = ((ncall4_t)(uintptr_t)fn)(c->rcx, c->rdx, c->r8, c->r9);
         c->rsp += 8;
+        perf_com_done(kind, perf_t0);
         return;
     }
-    if (__builtin_expect(kind == NK_REG8, 0)) {
+    if (__builtin_expect(kind == NK_REG8 || kind == NK_DRAW8, 0)) {
         uint64_t sp = c->rsp;
         c->rax = ((ncall8_t)(uintptr_t)fn)(c->rcx, c->rdx, c->r8, c->r9,
                                            rd64(sp + 0x28), rd64(sp + 0x30), rd64(sp + 0x38), rd64(sp + 0x40));
         c->rsp += 8;
+        perf_com_done(kind, perf_t0);
         return;
     }
     switch (kind) {
@@ -286,6 +302,7 @@ void w64_native_call(CPU *c, uint64_t fn)
         break;
     }
     c->rsp += 8;
+    perf_com_done(kind, perf_t0);
 }
 
 /* ---- d3d11.dll / dxgi.dll ---- */

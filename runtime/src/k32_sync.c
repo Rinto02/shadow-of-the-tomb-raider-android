@@ -5,6 +5,7 @@
  */
 #define _GNU_SOURCE
 #include "w64.h"
+#include "perf_profile.h"
 #include <errno.h>
 #include <pthread.h>
 #include <sched.h>
@@ -1299,7 +1300,7 @@ static int w_try_take_p(wobj_t *o, uint64_t me, uint32_t pulse0)
     return w_try_take(o, me);
 }
 
-uint32_t w64_wait_objs(int n, const uint64_t *hs, int all, uint32_t ms)
+static uint32_t w64_wait_objs_inner(int n, const uint64_t *hs, int all, uint32_t ms)
 {
     wobj_t *o[64];
     if (n <= 0 || n > 64) return WAIT_FAILED;
@@ -1402,6 +1403,13 @@ uint32_t w64_wait_objs(int n, const uint64_t *hs, int all, uint32_t ms)
     t_holds_multi = 0;
     pthread_mutex_unlock(&g_multi_mu);
     return res;
+}
+uint32_t w64_wait_objs(int n, const uint64_t *hs, int all, uint32_t ms)
+{
+    uint64_t t0 = w64_perf_enabled() ? w64_perf_now_ns() : 0;
+    uint32_t r = w64_wait_objs_inner(n, hs, all, ms);
+    if (t0) w64_perf_add(W64_PERF_WAIT, w64_perf_now_ns() - t0);
+    return r;
 }
 static void WaitForSingleObject_(CPU *c) { uint64_t h = A(0);
     /* Sampled: per-frame INFINITE waits flooded runtime.log (13k lines in
@@ -1879,7 +1887,9 @@ static void w64_yield_backoff(void)
 static void Sleep_(CPU *c)
 {
     uint32_t ms = AU(0);
+    uint64_t t0 = w64_perf_enabled() ? w64_perf_now_ns() : 0;
     if (ms == 0) w64_yield_backoff(); else usleep((useconds_t)ms * 1000);
+    if (t0) w64_perf_add(W64_PERF_SLEEP_API, w64_perf_now_ns() - t0);
     RETV();
 }
 
@@ -1951,8 +1961,8 @@ static void InterlockedFlushSList_(CPU *c)
 static void QueryDepthSList_(CPU *c) { RET(rd16(A(0) + 8)); }
 
 /* ------------------------------------------------------------------ more waiting */
-static void SleepEx_(CPU *c) { uint32_t ms = AU(0); if (ms == INFINITE_) for (;;) sleep(1000); if (ms == 0) w64_yield_backoff(); else usleep((useconds_t)ms * 1000u); RET(0); }
-static void SwitchToThread_(CPU *c) { w64_yield_backoff(); RET(1); }
+static void SleepEx_(CPU *c) { uint32_t ms = AU(0); if (ms == INFINITE_) for (;;) sleep(1000); uint64_t t0 = w64_perf_enabled() ? w64_perf_now_ns() : 0; if (ms == 0) w64_yield_backoff(); else usleep((useconds_t)ms * 1000u); if (t0) w64_perf_add(W64_PERF_SLEEP_API, w64_perf_now_ns() - t0); RET(0); }
+static void SwitchToThread_(CPU *c) { uint64_t t0 = w64_perf_enabled() ? w64_perf_now_ns() : 0; w64_yield_backoff(); if (t0) w64_perf_add(W64_PERF_SLEEP_API, w64_perf_now_ns() - t0); RET(1); }
 static void WaitForMultipleObjectsEx_(CPU *c)
 {
     uint32_t n = AU(0);

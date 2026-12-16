@@ -642,6 +642,11 @@ static void *gpu_sampler_thread(void *arg)
     return NULL;
 }
 
+void sottr_perf_gpu_samples(uint64_t *busy, uint64_t *samples)
+{
+    *busy = atomic_load_explicit(&g_gpu_busy_samples, memory_order_relaxed);
+    *samples = atomic_load_explicit(&g_gpu_samples, memory_order_relaxed);
+}
 static int gpu_busy_percent(void)
 {
     int expected = 0;
