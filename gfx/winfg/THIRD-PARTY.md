@@ -1,5 +1,7 @@
 # THIRD-PARTY.md — win-fg attribution ledger
 
+Shipped in SOTTR modern v1.2.0 (only DXVK 2.7.1). CI #127 Turnip evidence: Win-FG + SGSR1 ACTIVE, 4,800 real input presents to 9,595 output, fallback 0; System driver and OFF baseline unproven.
+
 
 > **Note (2026-09-09, v0.3.0):** the project is named **Win-FG Native** since the chain
 > moved into the host compositor. Every attribution below is unchanged by that

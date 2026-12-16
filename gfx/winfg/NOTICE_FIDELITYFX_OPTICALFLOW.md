@@ -1,5 +1,7 @@
 # NOTICE — FidelityFX Optical Flow (model 3)
 
+Shipped in SOTTR modern v1.2.0 (only DXVK 2.7.1). CI #127 Turnip evidence: Win-FG + SGSR1 ACTIVE, 4,800 real input presents to 9,595 output, fallback 0; System driver and OFF baseline unproven.
+
 win-fg "model 3" (FSR3 Optical Flow) embeds compute shaders that are an
 adaptation of the **AMD FidelityFX SDK FSR3 Optical Flow** algorithm.
 

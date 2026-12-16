@@ -6,11 +6,25 @@
 
 **[English (README.md)](README.md)**
 
-Eine native Android-ARM64-Portierung von **Shadow of the Tomb Raider** (PC-Steam, AppID `750920`, DirectX 11) im Aufbau — basierend auf **ausschließlich auf dem Gerät vorkompiliertem AOT** (x86-64 → ARM64 Cranelift, auf deinem Handy aus deiner eigenen Version kompiliert, bevor das Spiel startet — **kein Lazy JIT, kein JIT im Gameplay**) plus Clean-Room-Win64-Runtime und DXVK-Native. Ohne Wine, ohne Box64, ohne x86-Emulator und mit **null urheberrechtlich geschützten Spieldateien** im Repository oder in der APK — du stellst deine eigene, legal erworbene PC-Version bereit.
+Eine native Android-ARM64-Portierung von **Shadow of the Tomb Raider** (PC-Steam, AppID `750920`, DirectX 11) im Aufbau — basierend auf **ausschließlich auf dem Gerät vorkompiliertem AOT** (x86-64 → ARM64 Cranelift, auf deinem Handy aus deiner eigenen Version kompiliert, bevor das Spiel startet — **kein Lazy JIT, kein JIT im Gameplay**) plus Clean-Room-Win64-Runtime und DXVK 2.7.1. Ohne Wine, ohne Box64, ohne x86-Emulator und mit **null urheberrechtlich geschützten Spieldateien** im Repository oder in der APK — du stellst deine eigene, legal erworbene PC-Version bereit.
 
 > **Rechtlicher Hinweis:** Bringe deine eigene, legal erworbene PC-Version von *Shadow of the Tomb Raider* mit. Die saubere APK enthält ausschließlich Open-Source-Runtime-/AOT-Compiler-Code: Beim ersten Start kompiliert dein Handy deine eigene `SOTTR.exe` vor, sperrt den lokalen AOT-Cache und startet erst dann das Spiel. Es werden keine Spieldateien, kein AOT-Cache und keine Spielstände mitgeliefert oder geteilt. Gestartet wird mit `-nolauncher`, DX11 ist per Config erzwungen.
 
-## Aktueller Status (15.12.2026) — v1.1.0, NUR AUF DEM GERÄT VORKOMPILIERTES AOT
+## v1.2.0 (16.12.2026) — Modernes DXVK 2.7.1
+
+**Nur DXVK 2.7.1, ohne DXVK-Native-Fallback.** Die Treibereinstellung wählt nur den Vulkan-Treiber. Weiterhin **nur auf dem Gerät vorkompiliertes AOT**: Das Handy kompiliert deine eigene legale PC-Version vor dem Spielstart, ohne JIT im Gameplay. Saubere APK, eigenes Spiel mitbringen — keine Spieldateien, kein AOT-Cache und keine Spielstände enthalten. Spielstände bleiben im privaten App-Speicher (`data/data`); Updates behalten sie, Deinstallation löscht sie.
+
+- Echte SOTTR-Registry-Presets Niedrig/Ausgeglichen/Hoch und einzelne Grafikschalter; AA Aus/SMAA/TAA, Bewegungsunschärfe, Tiefenschärfe, Auflösungsskala, echte Pixel-Rendergrößen und 30/60/90/120-FPS-Caps.
+- **Win-FG x2** ersetzt ZeroFG, mit ehrlichem gemessenem HUD (nur erfolgreiche Presents; echte und Ausgabe-FPS im selben Fenster gemessen). **SGSR1 / FSR1** plus Schärfen, ohne falsches FSR2/FSR3-Label.
+- Sprache, externe Maus, Gamepad-Navigation im Launcher, Native/Classic Touch und Rumble nur für schwere Aktionen.
+- **Code-Fix für Issue #2:** Hardware-Pads spiegeln keine Buttons mehr auf Tastaturtasten; B ist nur XInput/WGI statt zusätzlich Esc. Android-L2/R2-Tasten und Trigger-Achsen werden unabhängig neben SDL-Analogtriggern in XInput/WGI zusammengeführt. Abseilen ist LT **oder** RT, kein LT+RT-Akkord.
+- Gerätebeleg vor dem Release (CI #127, Redmi Turbo 4 Pro / Adreno 825, importierter Turnip, 1560×720 Ausgeglichen/TAA): Win-FG + SGSR1 AKTIV, 4.800 echte Input-Presents → 9.595 Ausgabe, Fallback 0, Lara in den getesteten Szenen sauber; Screenshots 21→42 FPS bei GPU 98 % und schwere Szene 12→24 FPS. Echtes Gameplay lag bei diesen Pixeln/Einstellungen ungefähr bei 12–25 FPS. Der Autor spielte außerdem den CI-#131-Input-Fix vor diesem Release; Log oder Einstellungen dieser Sitzung werden hier nicht behauptet.
+
+**Bekannte Probleme / unbewiesen:** Hitze ist nicht gelöst und das Spiel ist GPU-gebunden. DXVK 2.7.1 auf dem Qualcomm-Systemtreiber und die OFF-Baseline in derselben Szene sind noch unbewiesen; importierter Turnip ist der getestete Weg. FSR1-Aussehen/-Kosten, andere Handys/Pads/Spielversionen und Langzeitstabilität brauchen Berichte. Die AYN-Thor-Bestätigung für Issue #2 steht noch aus. Ein späterer benannter AOT-Miss ist möglich; nur das exportierte Log melden, nie Spieldateien, Spielstände oder Caches.
+
+Credits: **zwaetschge** (`resident-evil-2-android`), **DXVK**, Win-FG von **The412Banner**, **AMD FidelityFX** FSR1, **SnapdragonGameStudios/Qualcomm** SGSR1. Lizenzen stehen in `THIRD_PARTY_NOTICES.md`.
+
+## Historischer v1.1.0-Status (15.12.2026) — NUR AUF DEM GERÄT VORKOMPILIERTES AOT
 
 **v1.1.0 ist eine große Änderung: Lazy JIT ist weg.** Beim ersten Start sammelt und kompiliert das Handy deine eigene importierte `SOTTR.exe` nach ARM64 vor, sperrt den Cache und betritt erst dann das Spiel. Die Suche zur Laufzeit geht nur in den Cache — kein Compile-on-Miss, kein JIT-Fallback und keine Env-Variable/Einstellung, die einen wieder einschalten könnte; ein nicht gesammeltes Ziel scheitert laut mit Namen (`AOT miss: unharvested guest target …`). Die erste Vorkompilierung dauert eine Weile und das Handy wird warm: am Ladegerät lassen, mit freiem Speicher und RAM. Spätere Starts laden aus dem Cache. Kalte Shader-/Pipeline-Caches können Texturen in der allerersten Gameplay-Sitzung noch langsam laden lassen; das ist nur beim ersten Mal, und v1.1.0 behauptet keinen Textur-/Cache-Fix.
 
@@ -77,7 +91,7 @@ Dein eigener PC-Installationsordner mit mindestens:
 
 ## Selbst bauen
 
-CI baut die saubere AOT-APK über GitHub Actions (`.github/workflows/build-lazy-apk.yml` — der Dateiname ist absichtlich alt, weil `versionCode = 1000 + run_number` weiter steigen muss) und lädt sie als Artefakt `shadow-of-the-tomb-raider-android-aot-apk` hoch (`ShadowOfTheTombRaider-Android-AOT-1.1.0.apk`). Lokaler Docker-Build:
+CI baut die saubere AOT-APK über GitHub Actions (`.github/workflows/build-lazy-apk.yml` — der Dateiname ist absichtlich alt, weil `versionCode = 1000 + run_number` weiter steigen muss) und lädt sie als Artefakt `shadow-of-the-tomb-raider-android-aot-apk` hoch (`ShadowOfTheTombRaider-Android-AOT-1.2.0.apk`). Lokaler Docker-Build:
 
 ```sh
 ./build.sh --clean

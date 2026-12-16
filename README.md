@@ -6,11 +6,25 @@
 
 **[Deutsch (README.de.md)](README.de.md)**
 
-A native Android ARM64 port-in-progress of **Shadow of the Tomb Raider** (PC Steam, AppID `750920`, DirectX 11) built on **on-device precompiled AOT only** (x86-64 → ARM64 Cranelift, compiled on your phone from your own copy before the game starts — **not Lazy JIT, no JIT during gameplay**) plus a clean-room Win64 runtime and DXVK-Native. No Wine, no Box64, no x86 emulator, and **zero copyrighted game files** in this repository or the APK — you supply your own legally owned PC copy.
+A native Android ARM64 port-in-progress of **Shadow of the Tomb Raider** (PC Steam, AppID `750920`, DirectX 11) built on **on-device precompiled AOT only** (x86-64 → ARM64 Cranelift, compiled on your phone from your own copy before the game starts — **not Lazy JIT, no JIT during gameplay**) plus a clean-room Win64 runtime and DXVK 2.7.1. No Wine, no Box64, no x86 emulator, and **zero copyrighted game files** in this repository or the APK — you supply your own legally owned PC copy.
 
 > **Legal Notice:** Bring your own legal PC copy of *Shadow of the Tomb Raider*. The clean APK contains only open-source runtime/AOT-compiler code: on first launch your phone precompiles your own `SOTTR.exe`, locks the local AOT cache, and only then starts the game. No game files, AOT cache, or saves are included or shared. The game is launched with `-nolauncher` and DX11 forced in config.
 
-## Current Status (2026-12-15) — v1.1.0, ON-DEVICE PRECOMPILED AOT ONLY
+## v1.2.0 (2026-12-16) — modern DXVK 2.7.1 release
+
+**Only DXVK 2.7.1, with no DXVK-Native fallback.** The launcher driver setting chooses the Vulkan driver only. This is still **on-device precompiled AOT only**: your phone precompiles your own legal PC copy before the game starts, with no JIT during gameplay. Clean APK, bring your own game — no game files, AOT cache, or saves included. Saves stay in private app storage (`data/data`); in-place updates keep them, uninstalling deletes them.
+
+- Real SOTTR registry Low/Balanced/High presets and individual graphics switches; AA Off/SMAA/TAA, Motion Blur, Depth of Field, resolution scale, actual-pixel render sizes, and 30/60/90/120 frame-rate caps.
+- **Win-FG x2** replaces ZeroFG, with an honest measured HUD (successful presents only; real and output FPS measured in the same window, never arithmetic). **SGSR1 / FSR1** spatial upscaling plus Sharpen. No fake FSR2/FSR3 label.
+- Language selection, external mouse, launcher gamepad navigation, native/Classic touch, and heavy-actions-only rumble.
+- **Issue #2 code fix:** hardware pads no longer mirror buttons to keyboard keys, so B is XInput/WGI only instead of also sending Esc. Android L2/R2 keys and trigger axes are merged independently into XInput/WGI alongside SDL analog triggers. Rappel is LT **or** RT, not an LT+RT chord.
+- Device evidence before release (CI #127, Redmi Turbo 4 Pro / Adreno 825, imported Turnip, 1560×720 Balanced/TAA): Win-FG + SGSR1 ACTIVE, 4,800 real input presents → 9,595 output, fallback 0, Lara clean in the tested scenes; screenshots 21→42 FPS at GPU 98% and a heavy scene 12→24 FPS. Real gameplay was roughly 12–25 FPS at those pixels/settings. The author also played the CI #131 input-fix build before this release; no log or settings from that session are claimed here.
+
+**Known issues / unproven:** heat is not solved and the game is GPU-bound. DXVK 2.7.1 on the Qualcomm System driver and the same-scene Win-FG/Upscaling OFF baseline are still unproven, so imported Turnip is the tested route. FSR1 look/cost, other phones/pads/game versions, and long-session stability need reports. AYN Thor confirmation for issue #2 is still pending. A later named AOT miss is possible; report the exported log only, never game files, saves, or caches.
+
+Credits: forked/adapted from **zwaetschge's** `resident-evil-2-android` runtime; **DXVK**; Win-FG by **The412Banner**; **AMD FidelityFX** FSR1; **SnapdragonGameStudios/Qualcomm** SGSR1. Licenses are listed in `THIRD_PARTY_NOTICES.md`.
+
+## Historical v1.1.0 status (2026-12-15) — ON-DEVICE PRECOMPILED AOT ONLY
 
 **v1.1.0 is a major change: Lazy JIT is gone.** On first launch the phone harvests and precompiles your own imported `SOTTR.exe` to ARM64, locks the cache, and only then enters the game. Execution-time lookup is cache-only — there is no compile-on-miss, no JIT fallback, and no env/setting that can re-enable one; an unharvested target fails loudly by name (`AOT miss: unharvested guest target …`). First-launch precompile takes a while and the phone will get warm: keep it plugged in, with free storage and RAM. Later launches load from cache. Cold shader/pipeline caches can still make the very first gameplay session load textures slowly; that is first-time only, and v1.1.0 does not claim a texture/cache fix.
 
@@ -82,7 +96,7 @@ Each step was found from device logs + static analysis of `SOTTR.exe`, fixed, an
 ## Architecture
 
 - **CPU:** On-device precompiled AOT only (`jit/` and `libsottrjit.a` are legacy internal names; cache `sottrjit-v7` in `aot_cache`). Rust `iced-x86` + Cranelift: complete target harvest (logical functions, entry/exports/TLS, direct closure, jump tables, blind RVA dispatch runs, EH/SEH, vtable/RTTI/data pointers, mid-function targets), per-target panic/failure isolation with a negative cache, then the cache locks before guest entry. No lazy JIT, no compile-on-miss, no JIT fallback during gameplay; a locked miss is a loud named fatal. `SOTTR.exe` is ~38 MB, SSE2/XMM only (no AVX)
-- **Graphics:** Direct3D 11 + DXGI → DXVK-Native 1.9.2b (`gfx/dxvk/`, `gfx/hp_d3d11.cpp`) → Vulkan. DXVK is only the D3D11→Vulkan translation layer; game CPU code runs as native ARM64. Optional ZeroFG frame generation (Off / x2 / x3 / x4, off by default) interposes the DXVK Vulkan presenter (`gfx/dxvk/zerofg_presenter.cpp`); verified generating at x2 on device 2026-12-13 (see above)
+- **Graphics (v1.2.0):** Direct3D 11 + DXGI → only DXVK 2.7.1 → Vulkan, no DXVK-Native fallback. Win-FG x2 and SGSR1/FSR1 are in the presenter; ZeroFG is not shipped.
 - **Audio:** WASAPI → SDL3 AAudio (working in gameplay; quality still being tuned).
 - **Input:** XInput + Windows.Gaming.Input + Win32 raw input; native dynamic touch (`NativePadView.java`, default) + Classic Layout A (`PadView.java`); launcher gamepad navigation; heavy-actions-only rumble (`sottr-rumble-v1`, threshold 128, device-unproven). Touch hides only for a real external gamepad
 - **Win64 runtime:** Clean-room implementations in `runtime/src/` (kernel32/user32/MSVCP/UCRT/Steam/EOS-offline/Bink stubs and semantics as needed by this game). Steam is faked offline (AppID `750920`); EOS runs offline/no-platform.
@@ -96,7 +110,7 @@ Your own PC install folder containing at minimum:
 
 ## Building from Source
 
-CI builds the clean AOT APK via GitHub Actions (`.github/workflows/build-lazy-apk.yml` — the filename is legacy on purpose, because `versionCode = 1000 + run_number` must keep increasing) and uploads it as the `shadow-of-the-tomb-raider-android-aot-apk` artifact (`ShadowOfTheTombRaider-Android-AOT-1.1.0.apk`). Local Docker build:
+CI builds the clean AOT APK via GitHub Actions (`.github/workflows/build-lazy-apk.yml` — the filename is legacy on purpose, because `versionCode = 1000 + run_number` must keep increasing) and uploads it as the `shadow-of-the-tomb-raider-android-aot-apk` artifact (`ShadowOfTheTombRaider-Android-AOT-1.2.0.apk`). Local Docker build:
 
 ```sh
 ./build.sh --clean
@@ -110,7 +124,7 @@ python3 tools/audit_clean_tree.py
 
 ## License
 
-Original runtime, AOT compiler glue, Android launcher, and tools are licensed under the [MIT License](LICENSE). Forked/adapted from **zwaetschge's** `resident-evil-2-android` runtime; ZeroFG frame generation by **hy300leosquizz-ctrl**; graphics via DXVK-Native. Third-party dependencies fetched at build time (`dxvk-native`, `SDL3`, `libadrenotools`, `Mesa Turnip`, `Cranelift`, `iced-x86`) retain their respective open-source licenses. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Original runtime, AOT compiler glue, Android launcher, and tools are licensed under the [MIT License](LICENSE). Forked/adapted from **zwaetschge's** `resident-evil-2-android` runtime; graphics via DXVK 2.7.1; Win-FG by The412Banner, AMD FidelityFX FSR1, and SnapdragonGameStudios/Qualcomm SGSR1. Third-party dependencies retain their licenses (`DXVK`, `SDL3`, `libadrenotools`, `Mesa Turnip`, `Cranelift`, `iced-x86`) retain their respective open-source licenses. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 See [port/RECOMP_STATUS.md](port/RECOMP_STATUS.md) for the verification ledger.
 

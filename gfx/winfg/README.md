@@ -1,5 +1,7 @@
 # Win-FG in SOTTR (winfg-v1, ported from ROTTR)
 
+Shipped in SOTTR modern v1.2.0 (only DXVK 2.7.1). CI #127 Turnip evidence: Win-FG + SGSR1 ACTIVE, 4,800 real input presents to 9,595 output, fallback 0; System driver and OFF baseline unproven.
+
 Vendored compute engine from The412Banner/win-fg v0.3.0, commit
 `fbc69ed6c5bf16b824d0a29bd8b171675101f9dd`, MIT (`LICENSE`), with the AMD
 FidelityFX optical-flow notice (`NOTICE_FIDELITYFX_OPTICALFLOW.md`) and

@@ -22,10 +22,10 @@ on:
         required: false
         default: false
       release_tag:
-        description: 'Release tag name when publish_release=true (e.g. v1.1.0)'
+        description: 'Release tag name when publish_release=true (e.g. v1.2.0)'
         type: string
         required: false
-        default: 'v1.1.0'
+        default: 'v1.2.0'
 
 permissions:
   contents: write
@@ -420,9 +420,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="${{ github.event.inputs.release_tag || 'v1.1.0' }}"
+          TAG="${{ github.event.inputs.release_tag || 'v1.2.0' }}"
           APK=$(ls out/ShadowOfTheTombRaider-Android-AOT-*.apk | head -n 1)
-          NOTES="**On-device precompiled AOT only** (no Lazy JIT, no JIT during gameplay; zero copyrighted game files). Bring your own legal PC copy: import your **PC Shadow of the Tomb Raider (DirectX 11)** folder or ZIP/ZIP64 pack, and on first launch your phone precompiles your own \`SOTTR.exe\` to ARM64 (Cranelift) and locks the local cache before the game starts. Graphics via DXVK 2.7.1 (modern-dxvk test branch, DXVK-only). No game files, AOT cache, or saves are included or shared. See CHANGELOG.md for what changed and what is not yet device-proven. https://github.com/Rinto02/shadow-of-the-tomb-raider-android"
+          NOTES="**On-device precompiled AOT only** (no Lazy JIT, no JIT during gameplay; zero copyrighted game files). Bring your own legal PC copy: import your **PC Shadow of the Tomb Raider (DirectX 11)** folder or ZIP/ZIP64 pack, and on first launch your phone precompiles your own \`SOTTR.exe\` to ARM64 (Cranelift) and locks the local cache before the game starts. Graphics via DXVK 2.7.1 (modern-dxvk, DXVK-only). No game files, AOT cache, or saves are included or shared. See CHANGELOG.md for what changed and what is not yet device-proven. https://github.com/Rinto02/shadow-of-the-tomb-raider-android"
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG already exists — refusing to clobber canonically signed release APK with ephemeral CI key."
             exit 0

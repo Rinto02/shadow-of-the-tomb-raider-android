@@ -2,7 +2,23 @@
 
 Native Android ARM64 port-in-progress of **Shadow of the Tomb Raider** (PC Steam, AppID `750920`, DirectX 11, `-nolauncher`) for Android ARM64 (`com.sottr.android`), forked from zwaetschge's MIT-licensed `resident-evil-2-android` runtime and adapted for this game.
 
-## Current status (2026-12-15)
+## Current status (2026-12-16)
+
+## v1.2.0 (2026-12-16) — modern DXVK 2.7.1 release
+
+**Only DXVK 2.7.1, with no DXVK-Native fallback.** The launcher driver setting chooses the Vulkan driver only. This is still **on-device precompiled AOT only**: your phone precompiles your own legal PC copy before the game starts, with no JIT during gameplay. Clean APK, bring your own game — no game files, AOT cache, or saves included. Saves stay in private app storage (`data/data`); in-place updates keep them, uninstalling deletes them.
+
+- Real SOTTR registry Low/Balanced/High presets and individual graphics switches; AA Off/SMAA/TAA, Motion Blur, Depth of Field, resolution scale, actual-pixel render sizes, and 30/60/90/120 frame-rate caps.
+- **Win-FG x2** replaces ZeroFG, with an honest measured HUD (successful presents only; real and output FPS measured in the same window, never arithmetic). **SGSR1 / FSR1** spatial upscaling plus Sharpen. No fake FSR2/FSR3 label.
+- Language selection, external mouse, launcher gamepad navigation, native/Classic touch, and heavy-actions-only rumble.
+- **Issue #2 code fix:** hardware pads no longer mirror buttons to keyboard keys, so B is XInput/WGI only instead of also sending Esc. Android L2/R2 keys and trigger axes are merged independently into XInput/WGI alongside SDL analog triggers. Rappel is LT **or** RT, not an LT+RT chord.
+- Device evidence before release (CI #127, Redmi Turbo 4 Pro / Adreno 825, imported Turnip, 1560×720 Balanced/TAA): Win-FG + SGSR1 ACTIVE, 4,800 real input presents → 9,595 output, fallback 0, Lara clean in the tested scenes; screenshots 21→42 FPS at GPU 98% and a heavy scene 12→24 FPS. Real gameplay was roughly 12–25 FPS at those pixels/settings. The author also played the CI #131 input-fix build before this release; no log or settings from that session are claimed here.
+
+**Known issues / unproven:** heat is not solved and the game is GPU-bound. DXVK 2.7.1 on the Qualcomm System driver and the same-scene Win-FG/Upscaling OFF baseline are still unproven, so imported Turnip is the tested route. FSR1 look/cost, other phones/pads/game versions, and long-session stability need reports. AYN Thor confirmation for issue #2 is still pending. A later named AOT miss is possible; report the exported log only, never game files, saves, or caches.
+
+Credits: forked/adapted from **zwaetschge's** `resident-evil-2-android` runtime; **DXVK**; Win-FG by **The412Banner**; **AMD FidelityFX** FSR1; **SnapdragonGameStudios/Qualcomm** SGSR1. Licenses are listed in `THIRD_PARTY_NOTICES.md`.
+
+Historical status below describes v1.1.0 and the modern test sequence.
 
 - **v1.1.0: on-device precompiled AOT only — not Lazy JIT anymore, no JIT during gameplay. Released 2026-12-15 (CI #118, code 1118).** CI #112 device evidence: 151,829/151,836 targets locked (`locked=1`, fail 7 isolated per target), gameplay with no AOT miss, clean-cache startup tested; sample 540p/low/60 System Vulkan ZeroFG off = 28 FPS, CPU 43%, GPU 97%, battery 39 °C (GPU-bound, heat unresolved). FPS improvement device-tested: smoothness/FPS improved over Lazy JIT, 28 FPS real gameplay ZeroFG off vs historical 18–26 FPS screenshots (different scenes/settings, sample only). Latest screenshot `docs/screenshots/12-v1.1.0-graphics-launcher.jpg`. Private `data/data` saves + migration (uninstall deletes them), physical Y fixed. In v1.1.0 code but final-APK device-unproven: eclipse launcher (approved title image, never re-typeset) + launcher gamepad nav, native dynamic touch default + Classic Layout A retained, heavy-actions-only rumble `sottr-rumble-v1` (XInput+WGI, threshold 128), real-gamepad touch hide, ZeroFG generation in the AOT build (ZeroFG verified v1.0.2 only: x2, 1201 generated @ 3694 presents). Extra DXVK cache work DROPPED — cold-cache slow textures are first-time only, never claim a texture/cache fix. Historical: v1.0.3 and earlier were Lazy JIT.
 - **Test device:** Redmi Turbo 4 Pro (Xiaomi 25053RT47C) · Snapdragon 8s Gen 4 (SM8735) · Adreno 825 · 12/256 GB · Android 17 (API 37). CI #112 sample ran System Vulkan; custom Turnip v27 A8xx was the earlier known-good selection (bundled Turnip falls back to system driver on Adreno 825).
@@ -29,7 +45,7 @@ Native Android ARM64 port-in-progress of **Shadow of the Tomb Raider** (PC Steam
 
 ## Build
 
-- CI: GitHub Actions `.github/workflows/build-lazy-apk.yml` (filename legacy on purpose: `versionCode=1000+run_number` must keep increasing) → artifact `shadow-of-the-tomb-raider-android-aot-apk`, `ShadowOfTheTombRaider-Android-AOT-1.1.0.apk`. `versionName 1.1.0`; About reads `BuildConfig`.
+- CI: GitHub Actions `.github/workflows/build-lazy-apk.yml` (filename legacy on purpose: `versionCode=1000+run_number` must keep increasing) → artifact `shadow-of-the-tomb-raider-android-aot-apk`, `ShadowOfTheTombRaider-Android-AOT-1.2.0.apk`. `versionName 1.2.0`; About reads `BuildConfig`.
 - Local Docker: `./build.sh --clean` (`--lazy` = deprecated alias)
 - Linux x86-64 host build: `sh tools/build_host_lazy.sh` → `build/host-lazy/sottr-lazy` (legacy internal names; same AOT-only engine)
 - Native Android `.so` only: `ANDROID_SDK=/sdk W64_LAZY_JIT=1 sh tools/build_android_so.sh` (`W64_LAZY_JIT` = legacy engine flag name)
@@ -38,4 +54,4 @@ Native Android ARM64 port-in-progress of **Shadow of the Tomb Raider** (PC Steam
 
 - Every launcher, importer, progress, and error string must be localized in both `android/app/src/main/res/values/strings.xml` (English default) and `android/app/src/main/res/values-de/strings.xml` (German).
 
-Repo: https://github.com/Rinto02/shadow-of-the-tomb-raider-android — credits zwaetschge (runtime), hy300leosquizz-ctrl (ZeroFG), DXVK-Native.
+Repo: https://github.com/Rinto02/shadow-of-the-tomb-raider-android — credits zwaetschge (runtime), DXVK, The412Banner (Win-FG), AMD FidelityFX, SnapdragonGameStudios/Qualcomm.
