@@ -1937,7 +1937,7 @@ public class Launcher extends Activity {
         bar.setVisibility(busy ? View.VISIBLE : View.GONE);
     }
 
-    private void unpack(File pack, Runnable afterwards) {
+    private void unpack(File pack, java.util.function.BooleanSupplier afterwards) {
         setBusy(true);
         File dest = bestImportDir(this);
         importer = new GameImporter(this, dest, (file, done, total, bps) -> ui.post(() -> {
@@ -2383,7 +2383,8 @@ public class Launcher extends Activity {
                 packFd = getContentResolver().openFileDescriptor(doc, "r");
                 if (packFd == null) { showStatus(R.string.status_pack_unreadable); return; }
                 unpack(null, () -> {
-                    try { android.provider.DocumentsContract.deleteDocument(getContentResolver(), doc); } catch (Exception ignored) { }
+                    try { return android.provider.DocumentsContract.deleteDocument(getContentResolver(), doc); }
+                    catch (Exception ignored) { return false; }
                 });
             } catch (Exception e) {
                 showStatus(getString(R.string.status_pack_unreadable_err, String.valueOf(e.getMessage())));

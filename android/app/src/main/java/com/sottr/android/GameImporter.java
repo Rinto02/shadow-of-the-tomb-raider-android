@@ -165,6 +165,18 @@ final class GameImporter {
                     copy(in, out, d.rel);
                 }
             }
+            /* import-verify-v1: success (and the launcher's "you can
+             * delete the original" wording) only after every copied
+             * file is present in app storage at its expected size and
+             * the install marker check passes. Size-level check, not
+             * a checksum; unknown SAF sizes (0) check existence only. */
+            for (Doc d : files) {
+                File out = new File(dest, d.rel);
+                if (!out.isFile() || (d.size > 0 && out.length() != d.size))
+                    return new Result(false, ctx.getString(R.string.imp_verify_failed, d.rel));
+            }
+            if (!installed(dest))
+                return new Result(false, ctx.getString(R.string.imp_verify_failed, MAIN_EXE));
             return new Result(true, ctx.getString(R.string.imp_done, files.size(), total / 1e9));
         } catch (Exception e) {
             return new Result(false, ctx.getString(R.string.imp_failed, String.valueOf(e.getMessage())));
@@ -307,7 +319,7 @@ final class GameImporter {
         throw new IOException(ctx.getString(R.string.imp_zip_bad_method, e.method, e.name));
     }
 
-    Result extractPack(File zip, Runnable afterwards) {
+    Result extractPack(File zip, java.util.function.BooleanSupplier afterwards) {
         try (FileInputStream fis = new FileInputStream(zip)) {
             return extractPack(fis.getChannel(), afterwards);
         } catch (Exception e) {
@@ -315,7 +327,8 @@ final class GameImporter {
         }
     }
 
-    Result extractPack(FileChannel ch, Runnable afterwards) {
+    Result extractPack(FileChannel ch, java.util.function.BooleanSupplier afterwards) {
+        List<ZEntry> filtered = new ArrayList<>();
         try {
             List<ZEntry> es = readZipCentralDir(ch);
             /* Support ZIP packs with either flat layout or a single top-level folder prefix */
@@ -330,7 +343,6 @@ final class GameImporter {
                 }
             }
             boolean hasExe = false, hasPak = false;
-            List<ZEntry> filtered = new ArrayList<>();
             for (ZEntry e : es) {
                 String n = e.name.replace('\\', '/');
                 if (!stripPrefix.isEmpty()) {
@@ -366,9 +378,19 @@ final class GameImporter {
         } catch (Exception e) {
             return new Result(false, ctx.getString(R.string.imp_extract_failed, String.valueOf(e.getMessage())));
         }
+        /* import-verify-v1: verify every extracted file at its
+         * expected size BEFORE the source ZIP is removed, so a
+         * failed extraction never deletes the player's only copy. */
+        for (ZEntry e : filtered) {
+            File out = new File(dest, e.name);
+            if (!out.isFile() || (e.size > 0 && out.length() != e.size))
+                return new Result(false, ctx.getString(R.string.imp_verify_failed, e.name));
+        }
         if (!installed(dest)) return new Result(false, ctx.getString(R.string.imp_pack_incomplete));
-        if (afterwards != null) try { afterwards.run(); } catch (RuntimeException ignored) { }
-        return new Result(true, ctx.getString(R.string.imp_pack_done, total / 1e9));
+        boolean removed = false;
+        if (afterwards != null) try { removed = afterwards.getAsBoolean(); } catch (RuntimeException ignored) { }
+        return new Result(true, ctx.getString(removed ? R.string.imp_pack_done_removed
+                : R.string.imp_pack_done_kept, total / 1e9));
     }
 
     private static int order(String rel) {

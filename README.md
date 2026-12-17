@@ -108,6 +108,13 @@ Your own PC install folder containing at minimum:
 - `SOTTR.exe` (~38 MB, x86-64)
 - The `.tiger` bigfile archives (full import is ~37.8 GB)
 
+## Game data, saves and storage
+
+- **Import copies your game into app storage** (`Android/data/com.sottr.android/files/game` on internal storage or SD card — the mounted volume with the most free space is chosen) and checks every copied file at its expected size before reporting success. The game runs from that imported copy, not from the folder/ZIP you picked.
+- **After "Import complete" / "Ready to play" you can delete the original folder outside app storage** to free space; you do not need two copies. Do not delete the imported copy itself. A ZIP chosen in the launcher is removed automatically after successful extraction (the launcher says so; if removal fails it tells you to delete it yourself). If you instead copy the folder directly via USB/SD into the app folder or OBB folder, that direct copy *is* the game data — do not delete it.
+- **Saves/profile are in private app storage** (`data/data`), separate from the imported game data. Config overlay and the AOT cache live in the app's external `user` folder.
+- **Uninstalling deletes the imported game data, config/AOT cache and private saves** — you would need to import again after reinstalling. In-place updates keep all of them.
+
 ## Building from Source
 
 CI builds the clean AOT APK via GitHub Actions (`.github/workflows/build-lazy-apk.yml` — the filename is legacy on purpose, because `versionCode = 1000 + run_number` must keep increasing) and uploads it as the `shadow-of-the-tomb-raider-android-aot-apk` artifact (`ShadowOfTheTombRaider-Android-AOT-1.2.0.apk`). Local Docker build:

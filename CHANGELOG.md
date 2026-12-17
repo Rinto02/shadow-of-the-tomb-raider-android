@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased — import verification + storage wording
+
+- Folder/ZIP import now verifies every copied/extracted file in app storage at its expected size (plus the `SOTTR.exe` + `.tiger` install check) before reporting success, and a source ZIP is only removed after that verification passes; the result message says whether the ZIP was actually removed.
+- Launcher help (EN+DE) and README/README.de now state plainly: import copies into app storage (internal or SD), after "Import complete" the original folder outside app storage can be deleted to avoid keeping two copies, a directly copied app/OBB folder is the game data itself, saves are private (`data/data`), and uninstalling deletes imported game data + cache + private saves while in-place updates keep them. Game data location itself is unchanged (not moved to private internal storage).
+
 ## v1.2.0 (2026-12-16) — modern DXVK 2.7.1 release
 
 **Only DXVK 2.7.1, with no DXVK-Native fallback.** The launcher driver setting chooses the Vulkan driver only. This is still **on-device precompiled AOT only**: your phone precompiles your own legal PC copy before the game starts, with no JIT during gameplay. Clean APK, loggers off, bring your own game — no game files, AOT cache, or saves included. Saves stay in private app storage (`data/data`); in-place updates keep them, uninstalling deletes them.
