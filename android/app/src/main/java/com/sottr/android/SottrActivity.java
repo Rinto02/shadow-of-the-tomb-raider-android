@@ -364,6 +364,70 @@ public class SottrActivity extends SDLActivity {
         return customCandidate;
     }
 
+    /* bundled-turnip-v1: extractNativeLibs=false keeps
+     * libvulkan_turnip.so inside the APK, so native access() on the
+     * dladdr "base.apk!/lib/..." path always failed and Auto (Adreno
+     * 6xx) / forced Bundled Turnip silently fell back to System on
+     * every phone, even though the APK ships the driver. Extract it
+     * once to private filesDir/bundled_vk (re-extract when the size
+     * or CRC32 no longer matches the APK entry, e.g. after an update)
+     * and hand native the real directory. Imported custom drivers
+     * already live in private storage and are unaffected. */
+    private void extractBundledTurnip() {
+        try {
+            File dir = new File(getFilesDir(), "bundled_vk");
+            dir.mkdirs();
+            File out = new File(dir, "libvulkan_turnip.so");
+            try (java.util.zip.ZipFile z = new java.util.zip.ZipFile(getApplicationInfo().sourceDir)) {
+                java.util.zip.ZipEntry e = z.getEntry("lib/arm64-v8a/libvulkan_turnip.so");
+                if (e == null) {
+                    Log.w("SOTTRRecomp", "[driver] bundled-turnip-v1 extract=missing-in-apk");
+                    return;
+                }
+                boolean ok = out.isFile() && out.length() == e.getSize()
+                        && crc32(out) == e.getCrc();
+                if (!ok) {
+                    File tmp = new File(dir, "libvulkan_turnip.so.tmp");
+                    try (InputStream is = z.getInputStream(e);
+                         java.io.FileOutputStream fos = new java.io.FileOutputStream(tmp)) {
+                        byte[] buf = new byte[262144];
+                        int n;
+                        while ((n = is.read(buf)) > 0) fos.write(buf, 0, n);
+                    }
+                    if (tmp.length() != e.getSize() || crc32(tmp) != e.getCrc()) {
+                        tmp.delete();
+                        Log.w("SOTTRRecomp", "[driver] bundled-turnip-v1 extract=crc-mismatch");
+                        return;
+                    }
+                    if (out.exists()) out.delete();
+                    if (!tmp.renameTo(out)) {
+                        Log.w("SOTTRRecomp", "[driver] bundled-turnip-v1 extract=rename-failed");
+                        return;
+                    }
+                }
+                out.setReadable(true, false);
+                out.setExecutable(true, false);
+                nativeSetenv("SOTTR_BUNDLED_VK_DIR", dir.getAbsolutePath());
+                Log.i("SOTTRRecomp", "[driver] bundled-turnip-v1 extracted=" + out.getAbsolutePath()
+                        + " size=" + out.length() + " crc-ok=1 reused=" + (ok ? 1 : 0));
+            }
+        } catch (Throwable t) {
+            Log.w("SOTTRRecomp", "[driver] bundled-turnip-v1 extract=failed " + t);
+        }
+    }
+
+    private static long crc32(File f) {
+        java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+        try (InputStream is = new java.io.FileInputStream(f)) {
+            byte[] buf = new byte[262144];
+            int n;
+            while ((n = is.read(buf)) > 0) crc.update(buf, 0, n);
+        } catch (Throwable t) {
+            return -1;
+        }
+        return crc.getValue();
+    }
+
     @Override protected String[] getLibraries() {
         /* loggers-off (ROTTR 483261b): DXVK's logger is a static built
          * when the .so loads, so native setenv in SDL_main is too late.
@@ -787,6 +851,9 @@ public class SottrActivity extends SDLActivity {
             vkMode = saved.startsWith("custom:") ? "auto" : saved;
             nativeSetenv("SOTTR_VK_DRIVER", vkMode);
         }
+        /* bundled-turnip-v1: only Auto / forced Bundled Turnip need
+         * the extracted driver; System and imported custom skip it. */
+        if ("turnip".equals(vkMode) || "auto".equals(vkMode)) extractBundledTurnip();
         /* dxvk-only-v2: no cache env from Java. Native code makes
          * the dxvk271 namespace after it knows the ACTUAL driver
          * (system / bundled-turnip / custom-<import>, each under

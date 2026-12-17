@@ -288,6 +288,14 @@ jobs:
           grep -m1 -F '[driver] dxvk-only-v2 backend=dxvk-2.7.1 driver=%s actual=%s cache-namespace=%s' /tmp/libmain.strings
           grep -m1 -F '%s/dxvk_cache/%s/dxvk271' /tmp/libmain.strings
           grep -m1 -F 'bundled-turnip' /tmp/libmain.strings
+          # bundled-turnip-v1: Java extracts the bundled driver from the
+          # APK to private bundled_vk (extractNativeLibs=false made the
+          # dladdr APK-internal path unreachable); native uses the real
+          # extracted path and logs sparse loaded proof.
+          grep -q -F 'lib/arm64-v8a/libvulkan_turnip.so' /tmp/apk-list.txt
+          grep -m1 -F 'SOTTR_BUNDLED_VK_DIR' /tmp/libmain.strings
+          grep -m1 -F 'bundled-turnip-v1 bundled-access=ok' /tmp/libmain.strings
+          grep -m1 -F 'bundled-turnip-v1 loaded=mesa-turnip' /tmp/libmain.strings
           grep -m1 -F 'custom-%s' /tmp/libmain.strings
           grep -m1 -F 'dxvk-only-v2 driver-open=adrenotools' /tmp/libmain.strings
           grep -m1 -F 'dxvk-only-v2 FAILED CreateDXGIFactory1 backend=dxvk-2.7.1' /tmp/libmain.strings
@@ -303,6 +311,10 @@ jobs:
           grep -m1 -F 'dxvk-only-v2' /tmp/dex.strings
           grep -m1 -F '[driver] dxvk-only-v2 backend=dxvk-2.7.1 driver=' /tmp/dex.strings
           grep -m1 -F 'no-native-fallback=1' /tmp/dex.strings
+          grep -m1 -F 'bundled-turnip-v1' /tmp/dex.strings
+          grep -m1 -F 'SOTTR_BUNDLED_VK_DIR' /tmp/dex.strings
+          grep -m1 -F 'bundled_vk' /tmp/dex.strings
+          grep -m1 -F 'lib/arm64-v8a/libvulkan_turnip.so' /tmp/dex.strings
           grep -m1 -F 'DXVK Backend (selected): dxvk-only-v2 backend=dxvk-2.7.1 (libmain, every driver; no DXVK-Native fallback)' /tmp/dex.strings
           grep -m1 -F 'aot-compile-v3' /tmp/dex.strings
           ! grep -q -F 'dual-dxvk' /tmp/dex.strings
