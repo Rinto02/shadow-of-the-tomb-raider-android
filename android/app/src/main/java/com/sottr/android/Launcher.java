@@ -56,9 +56,60 @@ import java.util.Locale;
 public class Launcher extends Activity {
     private static final int PICK_FOLDER = 1, PICK_PACK = 2, PICK_DRIVER = 3, EXPORT_LOG = 4;
     static final String PREFS = "sottrrecomp";
-    static final String PREF_RES = "res_mode";     // 540 | 720 | 900 | native
+    static final boolean LOG = "1".equals(System.getenv("W64_LOG")); // loggers-off
+    static final String PREF_RES = "res_mode";     // RenderRes modes; saved 900/1080 migrate
     static final String PREF_PRESET = "gfx_preset"; // low | balanced | high
-    static final String PREF_FPS = "fps_cap";      // 30 | 60
+    static final String PREF_FPS = "fps_cap";      // 30 | 60 | 90 | 120
+    static final String PREF_AA = "aa_mode";       // off | smaa | taa, default taa
+    static final String PREF_MOTION_BLUR = "motion_blur"; // default off
+    static final String PREF_DOF = "depth_of_field";      // default off
+    static final String PREF_WINFG = "winfg_x2";   // Win-FG x2, default off
+    static final String PREF_UPSCALE = "upscale_mode"; // off | sgsr1 | fsr1, default off
+    static final String PREF_SHARPEN = "upscale_sharpen"; // low | default | high
+    static final String PREF_LANG = "game_lang";   // game (unset) | Steam spelling
+    static final String PREF_GFX_REAL_V1 = "gfx_real_v1";
+    // 12 SOTTR Steam languages (exact spellings; no Dutch/Japanese).
+    // "game" first: no env is set, so the old stub + the language saved
+    // in-game (Russian persisted CI117) keep working untouched.
+    static final String[] GAME_LANGS = {"english", "french", "italian", "german",
+            "spanish", "koreana", "polish", "brazilian", "russian",
+            "schinese", "tchinese", "arabic"};
+    static final String[] LANG_VALUES = {"game", "english", "french", "italian", "german",
+            "spanish", "koreana", "polish", "brazilian", "russian",
+            "schinese", "tchinese", "arabic"};
+    static final int[] LANG_NAME_RES = {R.string.lang_game, R.string.lang_english,
+            R.string.lang_french, R.string.lang_italian, R.string.lang_german,
+            R.string.lang_spanish, R.string.lang_koreana, R.string.lang_polish,
+            R.string.lang_brazilian, R.string.lang_russian, R.string.lang_schinese,
+            R.string.lang_tchinese, R.string.lang_arabic};
+    static String aaMode(SharedPreferences p) {
+        String m = p.getString(PREF_AA, "taa");
+        return "off".equals(m) || "smaa".equals(m) ? m : "taa";
+    }
+    static String upscaleMode(SharedPreferences p) {
+        String m = p.getString(PREF_UPSCALE, "off");
+        return "sgsr1".equals(m) || "fsr1".equals(m) ? m : "off";
+    }
+    static String sharpenMode(SharedPreferences p) {
+        String m = p.getString(PREF_SHARPEN, "default");
+        return "low".equals(m) || "high".equals(m) ? m : "default";
+    }
+    static String gameLang(SharedPreferences p) {
+        String m = p.getString(PREF_LANG, "game");
+        for (String l : LANG_VALUES) if (l.equals(m)) return m;
+        return "game";
+    }
+    static int fpsCap(SharedPreferences p) {
+        int f = p.getInt(PREF_FPS, 60);
+        return f == 30 || f == 90 || f == 120 ? f : 60;
+    }
+    /** Real landscape panel pixels {w, h}, shared by label and game. */
+    static int[] panelSize(Activity a) {
+        android.util.DisplayMetrics dm = new android.util.DisplayMetrics();
+        a.getWindowManager().getDefaultDisplay().getRealMetrics(dm);
+        return new int[]{Math.max(dm.widthPixels, dm.heightPixels),
+                Math.min(dm.widthPixels, dm.heightPixels)};
+    }
     /* sottr-native-touch-v1: touch is always on (hidden only for a real
      * external gamepad); the choice is which layout. The dead old
      * Auto/On/Off value is never read again: absent or invalid layout
@@ -78,35 +129,43 @@ public class Launcher extends Activity {
         }
     }
     static final String PREF_HUD = "hud_on";       // boolean, default on
-    static final String PREF_PERF = "perf_tweaks"; // legacy master switch: default for the 5 split switches below
-    static final String PREF_PERF_ASYNC = "perf_async";       // DXVK async pipeline compile
+    static final String PREF_PERF = "perf_tweaks"; // legacy master switch: default for the split switches below
+    static final String PREF_PERF_ASYNC = "perf_async";       // partial on 2.7.1: upstream-default compiler threads vs 1 (no DXVK_ASYNC)
     static final String PREF_PERF_AFFINITY = "perf_affinity"; // pin game threads to big cores
     static final String PREF_PERF_LATENCY = "perf_latency";   // dxgi.maxFrameLatency=1 at 30 FPS
-    static final String PREF_PERF_CACHE = "perf_cache";       // DXVK state + pipeline + Mesa shader cache
-    static final String PREF_PERF_LIGHT = "perf_light";       // lighter Balanced profile (tex/shadow/AO/FSR)
+    static final String PREF_PERF_CACHE = "perf_cache";       // partial on 2.7.1: Mesa cache size only (no DXVK on-disk cache)
 
     /** Split perf switch value; unset switches inherit the old master toggle (default on). */
     static boolean perfPref(SharedPreferences p, String key) {
         return p.getBoolean(key, p.getBoolean(PREF_PERF, true));
     }
     static final String PREF_PAD_POPUP = "pad_popup"; // gamepad connected popup, default on
-    /* Graphics compression switches: each forces one real game registry value
-     * (HKCU\Software\Eidos Montreal\Shadow of the Tomb Raider\Graphics) at launch.
-     * Default on (less GPU work/heat); turn off singly to restore the normal value. */
+    /* Graphics compression switches: OFF (default) = no override, the
+     * real preset value stands; ON = the cheap registry override (CAS
+     * ON = sharpen on). gfx_real_v1 resets the old default-on saved
+     * switches once so they cannot cripple the real Balanced preset,
+     * and drops the dead Light Balanced / AA-SMAA-switch / ZeroFG prefs. */
     static final String PREF_GFX_SCALE = "gfx_scale";         // int 100 | 75 | 50 (ResolutionModifier)
-    static final String PREF_GFX_TEX_LOW = "gfx_tex_low";     // TextureQuality Low
-    static final String PREF_GFX_SHADOW_LOW = "gfx_shadow_low"; // ShadowQuality Low
-    static final String PREF_GFX_CONTACT_OFF = "gfx_contact_off"; // ScreenSpaceContactShadows off
-    static final String PREF_GFX_AO_OFF = "gfx_ao_off";       // AmbientOcclusionQuality off
-    static final String PREF_GFX_AA_SMAA = "gfx_aa_smaa";     // AA SMAA (no MSAA/TAA cost)
-    static final String PREF_GFX_ANISO_TRI = "gfx_aniso_tri"; // TextureFiltering trilinear
-    static final String PREF_GFX_CAS = "gfx_cas";             // FidelityFX CAS sharpening
-    static final String PREF_GFX_VOL_OFF = "gfx_vol_off";     // VolumetricLighting off
-    static final String PREF_GFX_TESS_OFF = "gfx_tess_off";   // Tessellation off
-    static final String PREF_GFX_SSR_OFF = "gfx_ssr_off";     // ScreenSpaceReflections off
-    static final String PREF_GFX_LOD_LOW = "gfx_lod_low";     // LevelOfDetail Low
-    static final String PREF_ZEROFG = "zerofg";               // int 0=off | 2 | 3 | 4 (ZeroFG frame generation)
-    static boolean gfxPref(SharedPreferences p, String key) { return p.getBoolean(key, true); }
+    static final String PREF_GFX_TEX_LOW = "gfx_tex_low";
+    static final String PREF_GFX_SHADOW_LOW = "gfx_shadow_low";
+    static final String PREF_GFX_CONTACT_OFF = "gfx_contact_off";
+    static final String PREF_GFX_AO_OFF = "gfx_ao_off";
+    static final String PREF_GFX_ANISO_TRI = "gfx_aniso_tri";
+    static final String PREF_GFX_CAS = "gfx_cas";
+    static final String PREF_GFX_VOL_OFF = "gfx_vol_off";
+    static final String PREF_GFX_TESS_OFF = "gfx_tess_off";
+    static final String PREF_GFX_SSR_OFF = "gfx_ssr_off";
+    static final String PREF_GFX_LOD_LOW = "gfx_lod_low";
+    static boolean gfxPref(SharedPreferences p, String key) { return p.getBoolean(key, false); }
+    static void migrateGfxRealV1(SharedPreferences p) {
+        if (p.getBoolean(PREF_GFX_REAL_V1, false)) return;
+        SharedPreferences.Editor e = p.edit();
+        for (String k : new String[]{PREF_GFX_TEX_LOW, PREF_GFX_SHADOW_LOW,
+                PREF_GFX_CONTACT_OFF, PREF_GFX_AO_OFF, PREF_GFX_ANISO_TRI, PREF_GFX_CAS,
+                PREF_GFX_VOL_OFF, PREF_GFX_TESS_OFF, PREF_GFX_SSR_OFF, PREF_GFX_LOD_LOW,
+                "gfx_aa_smaa", "perf_light", "zerofg"}) e.remove(k);
+        e.putBoolean(PREF_GFX_REAL_V1, true).apply();
+    }
 
     private TextView status, helpView, locationView;
     private LinearLayout progressPanel;
@@ -126,9 +185,10 @@ public class Launcher extends Activity {
     private Button cancelBtn;
     private RowButton play, importBtn, packBtn;
     private RowButton presetBtn, resBtn, fpsBtn, hudBtn, touchBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn, exportLogBtn;
-    private RowButton perfAsyncBtn, perfAffinityBtn, perfLatencyBtn, perfCacheBtn, perfLightBtn;
-    private RowButton gfxScaleBtn, gfxTexBtn, gfxShadowBtn, gfxContactBtn, gfxAoBtn, gfxAaBtn,
-            gfxAnisoBtn, gfxCasBtn, gfxVolBtn, gfxTessBtn, gfxSsrBtn, gfxLodBtn, zeroFgBtn;
+    private RowButton perfAsyncBtn, perfAffinityBtn, perfLatencyBtn, perfCacheBtn;
+    private RowButton aaBtn, motionBlurBtn, dofBtn, winfgBtn, upscaleBtn, sharpenBtn, langBtn;
+    private RowButton gfxScaleBtn, gfxTexBtn, gfxShadowBtn, gfxContactBtn, gfxAoBtn,
+            gfxAnisoBtn, gfxCasBtn, gfxVolBtn, gfxTessBtn, gfxSsrBtn, gfxLodBtn;
     private RowButton gamepadBtn, padCustomizeBtn, padPopupBtn, resetPadBtn;
     private View padEditorRoot; // non-null only while the controller editor is open
     private InputManager inputManager;
@@ -270,7 +330,7 @@ public class Launcher extends Activity {
         String report = "saves=private-v1 copied=" + counts[0] + " kept-newer=" + counts[1]
                 + " failed=" + counts[2] + " took=" + (System.currentTimeMillis() - t0)
                 + "ms dst=" + dst.getAbsolutePath() + " (originals untouched)";
-        android.util.Log.i("SOTTRRecomp", "[saves] " + report);
+        if (Launcher.LOG) android.util.Log.i("SOTTRRecomp", "[saves] " + report);
         try {
             java.nio.file.Files.write(new File(a.getFilesDir(), ".saves_private_v1_report").toPath(),
                     report.getBytes(StandardCharsets.UTF_8));
@@ -358,15 +418,16 @@ public class Launcher extends Activity {
     }
 
     private String defaultPreset() { return "balanced"; }
-    private int defaultFps() { return 30; } // stable pacing default: GPU-bound, 60 fluctuates + heats
-    private String defaultRes() {
-        if (!isLowRamDevice()) return "540";
-        android.util.DisplayMetrics dm = new android.util.DisplayMetrics();
-        getWindowManager().getDefaultDisplay().getRealMetrics(dm);
-        int maxDim = Math.max(dm.widthPixels, dm.heightPixels);
-        if (maxDim >= 2400) return "1080";
-        if (maxDim >= 1600) return "900";
-        return "720";
+    private int defaultFps() { return 60; }
+    /* Public first-launch defaults: real Balanced, 720 mode (1280 wide,
+     * never native; 960 wide on low-RAM), TAA, 60 cap, Win-FG/upscale
+     * OFF (untested presenter paths must not break a first launch),
+     * HUD on, driver Auto. Fixes the inverted old default (low-RAM big
+     * panels got 1920 wide). Saved prefs are unaffected. */
+    private String defaultRes() { return isLowRamDevice() ? "540" : "720"; }
+    private String currentResMode(SharedPreferences p) {
+        int[] panel = panelSize(this);
+        return RenderRes.effectiveMode(p.getString(PREF_RES, defaultRes()), panel[0], panel[1]);
     }
 
     /** One on/off switch per perf feature, so heat/stutter can be A/B tested singly. */
@@ -389,6 +450,25 @@ public class Launcher extends Activity {
         return settingButton(v -> toggle.accept(1), toggle);
     }
 
+    private RowButton toggleButton(String key, boolean def) {
+        java.util.function.IntConsumer t = dir -> {
+            SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+            p.edit().putBoolean(key, !p.getBoolean(key, def)).apply();
+            updateSettingButtons();
+        };
+        return settingButton(v -> t.accept(1), t);
+    }
+    private RowButton cycleButton(String key, String def, String[] vals) {
+        java.util.function.IntConsumer c = dir -> {
+            SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+            String cur = p.getString(key, def);
+            int i = java.util.Arrays.asList(vals).indexOf(cur);
+            p.edit().putString(key, vals[i < 0 ? 0 : Math.floorMod(i + dir, vals.length)]).apply();
+            updateSettingButtons();
+        };
+        return settingButton(v -> c.accept(1), c);
+    }
+
     private String onOff(boolean v) { return getString(v ? R.string.hud_on : R.string.hud_off); }
 
     private void updateSettingButtons() {
@@ -402,31 +482,46 @@ public class Launcher extends Activity {
                 : "high".equals(preset) ? R.string.value_high : R.string.value_low;
         presetBtn.setRow(getString(R.string.label_preset), getString(pShort), getString(pStr));
 
-        String res = p.getString(PREF_RES, defaultRes());
-        int resStr = "540".equals(res) ? R.string.res_540p : "900".equals(res) ? R.string.res_900p
-                : "1080".equals(res) ? R.string.res_1080p : "native".equals(res) ? R.string.res_native
-                : R.string.res_720p;
-        resBtn.setRow(getString(R.string.label_resolution),
-                "native".equals(res) ? getString(R.string.value_native) : res + "p", getString(resStr));
-
-        int fps = p.getInt(PREF_FPS, defaultFps());
+        int[] panel = panelSize(this);
+        String res = currentResMode(p);
+        int[] rs = RenderRes.renderSize(res, panel[0], panel[1]);
+        resBtn.setRow(getString(R.string.label_resolution), rs[0] + "\u00d7" + rs[1],
+                "native".equals(res) ? getString(R.string.res_native) : null);
+        String aa = aaMode(p);
+        aaBtn.setRow(getString(R.string.label_aa),
+                getString("off".equals(aa) ? R.string.hud_off
+                        : "smaa".equals(aa) ? R.string.aa_smaa : R.string.aa_taa), null);
+        motionBlurBtn.setRow(getString(R.string.label_motion_blur),
+                onOff(p.getBoolean(PREF_MOTION_BLUR, false)), null);
+        dofBtn.setRow(getString(R.string.label_dof),
+                onOff(p.getBoolean(PREF_DOF, false)), null);
+        int fps = fpsCap(p);
         fpsBtn.setRow(getString(R.string.label_frame_rate), getString(R.string.value_fps, fps),
-                getString(fps == 30 ? R.string.fps_30 : R.string.fps_60));
-
+                getString(fps == 30 ? R.string.fps_30 : fps == 90 ? R.string.fps_90
+                        : fps == 120 ? R.string.fps_120 : R.string.fps_60));
+        winfgBtn.setRow(getString(R.string.label_winfg),
+                onOff(p.getBoolean(PREF_WINFG, false)), getString(R.string.winfg_detail));
+        String up = upscaleMode(p);
+        upscaleBtn.setRow(getString(R.string.label_upscale),
+                getString("sgsr1".equals(up) ? R.string.upscale_sgsr1
+                        : "fsr1".equals(up) ? R.string.upscale_fsr1 : R.string.hud_off),
+                getString(R.string.upscale_detail));
+        String sh = sharpenMode(p);
+        sharpenBtn.setRow(getString(R.string.label_sharpen),
+                getString("low".equals(sh) ? R.string.sharpen_low
+                        : "high".equals(sh) ? R.string.sharpen_high : R.string.sharpen_default), null);
+        langBtn.setRow(getString(R.string.label_language),
+                getString(LANG_NAME_RES[java.util.Arrays.asList(LANG_VALUES).indexOf(gameLang(p))]),
+                getString(R.string.language_detail));
         perfAsyncBtn.setRow(getString(R.string.label_perf_async), onOff(perfPref(p, PREF_PERF_ASYNC)), null);
         perfAffinityBtn.setRow(getString(R.string.label_perf_affinity), onOff(perfPref(p, PREF_PERF_AFFINITY)), null);
         perfLatencyBtn.setRow(getString(R.string.label_perf_latency), onOff(perfPref(p, PREF_PERF_LATENCY)), null);
         perfCacheBtn.setRow(getString(R.string.label_perf_cache), onOff(perfPref(p, PREF_PERF_CACHE)), null);
-        perfLightBtn.setRow(getString(R.string.label_perf_light), onOff(perfPref(p, PREF_PERF_LIGHT)), null);
-
         gfxScaleBtn.setRow(getString(R.string.label_resolution_scale), p.getInt(PREF_GFX_SCALE, 100) + "%", null);
-        int z = p.getInt(PREF_ZEROFG, 0);
-        zeroFgBtn.setRow(getString(R.string.label_zerofg), z == 0 ? onOff(false) : "x" + z, null);
         gfxTexBtn.setRow(getString(R.string.label_gfx_tex), onOff(gfxPref(p, PREF_GFX_TEX_LOW)), null);
         gfxShadowBtn.setRow(getString(R.string.label_gfx_shadow), onOff(gfxPref(p, PREF_GFX_SHADOW_LOW)), null);
         gfxContactBtn.setRow(getString(R.string.label_gfx_contact), onOff(gfxPref(p, PREF_GFX_CONTACT_OFF)), null);
         gfxAoBtn.setRow(getString(R.string.label_gfx_ao), onOff(gfxPref(p, PREF_GFX_AO_OFF)), null);
-        gfxAaBtn.setRow(getString(R.string.label_gfx_aa), onOff(gfxPref(p, PREF_GFX_AA_SMAA)), null);
         gfxAnisoBtn.setRow(getString(R.string.label_gfx_aniso), onOff(gfxPref(p, PREF_GFX_ANISO_TRI)), null);
         gfxCasBtn.setRow(getString(R.string.label_gfx_cas), onOff(gfxPref(p, PREF_GFX_CAS)), null);
         gfxVolBtn.setRow(getString(R.string.label_gfx_vol), onOff(gfxPref(p, PREF_GFX_VOL_OFF)), null);
@@ -515,26 +610,60 @@ public class Launcher extends Activity {
         }
     }
 
+    private static String gfxOverrideSummary(SharedPreferences p) {
+        String[] keys = {PREF_GFX_TEX_LOW, PREF_GFX_SHADOW_LOW, PREF_GFX_CONTACT_OFF,
+                PREF_GFX_AO_OFF, PREF_GFX_ANISO_TRI, PREF_GFX_CAS, PREF_GFX_VOL_OFF,
+                PREF_GFX_TESS_OFF, PREF_GFX_SSR_OFF, PREF_GFX_LOD_LOW};
+        StringBuilder b = new StringBuilder();
+        for (String k : keys) if (gfxPref(p, k)) { if (b.length() > 0) b.append(','); b.append(k); }
+        return b.length() == 0 ? "none" : b.toString();
+    }
+
     private void appendDiagnosticHeader(StringBuilder sb) {
+        migrateGfxRealV1(getSharedPreferences(PREFS, MODE_PRIVATE));
         SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
         sb.append("=== Shadow of the Tomb Raider Android Diagnostic Header ===\n");
         sb.append("App: v").append(BuildConfig.VERSION_NAME)
           .append(" (code ").append(BuildConfig.VERSION_CODE)
-          .append(", on-device AOT aot=on-device-v3 aot-harvest-v2 aot-compile-v3 sottrjit-v7 sync-transition-v1 code-l1=8192 com-cache=512 hud=5ms registry=loaded sottr-eclipse-launcher-v1 pad-nav=1 touch-back=1)").append(")\n");
+          .append(", on-device AOT aot=on-device-v3 aot-harvest-v2 aot-compile-v3 sottrjit-v7 sync-transition-v1 code-l1=8192 com-cache=512 hud=5ms registry=loaded sottr-eclipse-launcher-v1 pad-nav=1 touch-back=1 dxvk-only-v2 gfx-real-v1 winfg-v1 upscale-v1 hud-honest-v1)").append(")\n");
         sb.append("Device: ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL)
           .append(" (Android ").append(Build.VERSION.RELEASE).append(" / API ").append(Build.VERSION.SDK_INT);
         if (Build.VERSION.SDK_INT >= 31 && Build.SOC_MODEL != null && !Build.SOC_MODEL.isEmpty()) {
             sb.append(" / SoC ").append(Build.SOC_MODEL);
         }
         sb.append(")\n");
-        sb.append("Launcher Settings: res=").append(p.getString(PREF_RES, defaultRes()))
+        int[] dPanel = panelSize(this);
+        String dRes = currentResMode(p);
+        int[] dRs = RenderRes.renderSize(dRes, dPanel[0], dPanel[1]);
+        sb.append("Launcher Settings: gfx-real-v1=1 res=").append(dRes)
+          .append(" render=").append(dRs[0]).append('x').append(dRs[1])
+          .append(" panel=").append(dPanel[0]).append('x').append(dPanel[1])
           .append(" preset=").append(p.getString(PREF_PRESET, defaultPreset()))
-          .append(" fps=").append(p.getInt(PREF_FPS, defaultFps()))
+          .append(" aa=").append(aaMode(p))
+          .append(" motionblur=").append(p.getBoolean(PREF_MOTION_BLUR, false) ? 1 : 0)
+          .append(" dof=").append(p.getBoolean(PREF_DOF, false) ? 1 : 0)
+          .append(" fps=").append(fpsCap(p))
+          .append(" winfg-v1=").append(p.getBoolean(PREF_WINFG, false) ? "x2" : "off")
+          .append(" upscale-v1=").append(upscaleMode(p))
+          .append(" sharpen=").append(sharpenMode(p))
+          .append(" scale=").append(p.getInt(PREF_GFX_SCALE, 100))
+          .append(" gfx-overrides=").append(gfxOverrideSummary(p))
+          .append(" perf=async:").append(perfPref(p, PREF_PERF_ASYNC) ? 1 : 0)
+          .append(",affinity:").append(perfPref(p, PREF_PERF_AFFINITY) ? 1 : 0)
+          .append(",latency:").append(perfPref(p, PREF_PERF_LATENCY) ? 1 : 0)
+          .append(",cache:").append(perfPref(p, PREF_PERF_CACHE) ? 1 : 0)
+          .append(" lang=").append(gameLang(p))
           .append(" driver=").append(p.getString(VulkanDriverManager.PREF_DRIVER_MODE, "auto"))
+          .append(" hud=").append(p.getBoolean(PREF_HUD, true) ? 1 : 0)
           .append(" touch_layout=").append(touchLayout(p))
           .append(" pad_popup=").append(p.getBoolean(PREF_PAD_POPUP, true))
-          .append(" zerofg=").append(p.getInt(PREF_ZEROFG, 0)).append('\n');
+          .append(" hud-honest-v1=measured-presents\n");
         VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, p);
+        // dxvk-only-v2: one backend for every driver, so the selected
+        // line is unconditional. What actually loaded last launch
+        // (driver mode, actual driver, cache namespace) is in
+        // last_diag.txt, appended below -- no probe file to go stale.
+        sb.append("DXVK Backend (selected): dxvk-only-v2 backend=dxvk-2.7.1 (libmain, every driver; no DXVK-Native fallback)\n");
         if (cd != null) {
             sb.append("Custom Vulkan Driver: ").append(cd.name).append(" (").append(cd.dirPath).append('/').append(cd.libName).append(")\n");
         }
@@ -1318,6 +1447,7 @@ public class Launcher extends Activity {
             return;
         }
         applyImmersive();
+        migrateGfxRealV1(getSharedPreferences(PREFS, MODE_PRIVATE));
         inputManager = (InputManager) getSystemService(INPUT_SERVICE);
         if (inputManager != null) inputManager.registerInputDeviceListener(gamepadListener, ui);
         for (File d : allImportDirs(this)) d.mkdirs();
@@ -1374,22 +1504,32 @@ public class Launcher extends Activity {
         presetBtn = settingButton(v -> adjustPreset.accept(1), adjustPreset);
         java.util.function.IntConsumer adjustRes = dir -> {
             SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
-            String[] vals = {"540", "720", "900", "1080", "native"};
-            p.edit().putString(PREF_RES, cycleValue(vals, p.getString(PREF_RES, defaultRes()), dir)).apply();
+            int[] panel = panelSize(this);
+            String[] modes = RenderRes.resModes(panel[0], panel[1]);
+            int i = java.util.Arrays.asList(modes).indexOf(currentResMode(p));
+            p.edit().putString(PREF_RES,
+                    modes[i < 0 ? 0 : Math.floorMod(i + dir, modes.length)]).apply();
             updateSettingButtons();
         };
         resBtn = settingButton(v -> adjustRes.accept(1), adjustRes);
+        aaBtn = cycleButton(PREF_AA, "taa", new String[]{"off", "smaa", "taa"});
+        motionBlurBtn = toggleButton(PREF_MOTION_BLUR, false);
+        dofBtn = toggleButton(PREF_DOF, false);
         java.util.function.IntConsumer adjustFps = dir -> {
             SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
-            p.edit().putInt(PREF_FPS, p.getInt(PREF_FPS, defaultFps()) == 60 ? 30 : 60).apply();
+            int[] vals = {30, 60, 90, 120};
+            p.edit().putInt(PREF_FPS, cycleValue(vals, fpsCap(p), dir)).apply();
             updateSettingButtons();
         };
         fpsBtn = settingButton(v -> adjustFps.accept(1), adjustFps);
+        winfgBtn = toggleButton(PREF_WINFG, false);
+        upscaleBtn = cycleButton(PREF_UPSCALE, "off", new String[]{"off", "sgsr1", "fsr1"});
+        sharpenBtn = cycleButton(PREF_SHARPEN, "default", new String[]{"low", "default", "high"});
+        langBtn = cycleButton(PREF_LANG, "game", LANG_VALUES);
         perfAsyncBtn = perfSwitchButton(PREF_PERF_ASYNC);
         perfAffinityBtn = perfSwitchButton(PREF_PERF_AFFINITY);
         perfLatencyBtn = perfSwitchButton(PREF_PERF_LATENCY);
         perfCacheBtn = perfSwitchButton(PREF_PERF_CACHE);
-        perfLightBtn = perfSwitchButton(PREF_PERF_LIGHT);
         java.util.function.IntConsumer adjustScale = dir -> {
             SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
             int[] vals = {50, 75, 100};
@@ -1401,20 +1541,12 @@ public class Launcher extends Activity {
         gfxShadowBtn = gfxSwitchButton(PREF_GFX_SHADOW_LOW);
         gfxContactBtn = gfxSwitchButton(PREF_GFX_CONTACT_OFF);
         gfxAoBtn = gfxSwitchButton(PREF_GFX_AO_OFF);
-        gfxAaBtn = gfxSwitchButton(PREF_GFX_AA_SMAA);
         gfxAnisoBtn = gfxSwitchButton(PREF_GFX_ANISO_TRI);
         gfxCasBtn = gfxSwitchButton(PREF_GFX_CAS);
         gfxVolBtn = gfxSwitchButton(PREF_GFX_VOL_OFF);
         gfxTessBtn = gfxSwitchButton(PREF_GFX_TESS_OFF);
         gfxSsrBtn = gfxSwitchButton(PREF_GFX_SSR_OFF);
         gfxLodBtn = gfxSwitchButton(PREF_GFX_LOD_LOW);
-        java.util.function.IntConsumer adjustZeroFg = dir -> {
-            SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
-            int[] vals = {0, 2, 3, 4};
-            p.edit().putInt(PREF_ZEROFG, cycleValue(vals, p.getInt(PREF_ZEROFG, 0), dir)).apply();
-            updateSettingButtons();
-        };
-        zeroFgBtn = settingButton(v -> adjustZeroFg.accept(1), adjustZeroFg);
         java.util.function.IntConsumer adjustHud = dir -> {
             SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
             p.edit().putBoolean(PREF_HUD, !p.getBoolean(PREF_HUD, true)).apply();
@@ -1543,15 +1675,19 @@ public class Launcher extends Activity {
         gfxPage.addView(sectionLabel(R.string.sec_graphics));
         addFeature(gfxPage, SCREEN_GRAPHICS, presetBtn);
         addFeature(gfxPage, SCREEN_GRAPHICS, resBtn);
+        addFeature(gfxPage, SCREEN_GRAPHICS, aaBtn);
+        addFeature(gfxPage, SCREEN_GRAPHICS, motionBlurBtn);
+        addFeature(gfxPage, SCREEN_GRAPHICS, dofBtn);
         addFeature(gfxPage, SCREEN_GRAPHICS, fpsBtn);
+        addFeature(gfxPage, SCREEN_GRAPHICS, winfgBtn);
+        addFeature(gfxPage, SCREEN_GRAPHICS, upscaleBtn);
+        addFeature(gfxPage, SCREEN_GRAPHICS, sharpenBtn);
         gfxPage.addView(sectionLabel(R.string.sec_gfx_compress));
         addFeature(gfxPage, SCREEN_GRAPHICS, gfxScaleBtn);
-        addFeature(gfxPage, SCREEN_GRAPHICS, zeroFgBtn);
         addFeature(gfxPage, SCREEN_GRAPHICS, gfxTexBtn);
         addFeature(gfxPage, SCREEN_GRAPHICS, gfxShadowBtn);
         addFeature(gfxPage, SCREEN_GRAPHICS, gfxContactBtn);
         addFeature(gfxPage, SCREEN_GRAPHICS, gfxAoBtn);
-        addFeature(gfxPage, SCREEN_GRAPHICS, gfxAaBtn);
         addFeature(gfxPage, SCREEN_GRAPHICS, gfxAnisoBtn);
         addFeature(gfxPage, SCREEN_GRAPHICS, gfxCasBtn);
         addFeature(gfxPage, SCREEN_GRAPHICS, gfxVolBtn);
@@ -1563,11 +1699,11 @@ public class Launcher extends Activity {
         addFeature(gfxPage, SCREEN_GRAPHICS, perfAffinityBtn);
         addFeature(gfxPage, SCREEN_GRAPHICS, perfLatencyBtn);
         addFeature(gfxPage, SCREEN_GRAPHICS, perfCacheBtn);
-        addFeature(gfxPage, SCREEN_GRAPHICS, perfLightBtn);
         gfxPage.addView(sectionLabel(R.string.sec_vulkan));
         addFeature(gfxPage, SCREEN_GRAPHICS, drvBtn);
         addFeature(gfxPage, SCREEN_GRAPHICS, importDrvBtn);
         addFeature(gfxPage, SCREEN_GRAPHICS, removeDrvBtn);
+        addFeature(gfxPage, SCREEN_GRAPHICS, hudBtn);
         FrameLayout graphics = innerScreen(SCREEN_GRAPHICS, gfxPage, screenH, true);
         screenRoots[SCREEN_GRAPHICS] = graphics;
         place(root, graphics, 0, 0, panelW, screenH);
@@ -1589,11 +1725,11 @@ public class Launcher extends Activity {
         // ---- OPTIONS: game data, HUD, AOT cache, logs, About ----
         LinearLayout optPage = new LinearLayout(this);
         optPage.setOrientation(LinearLayout.VERTICAL);
+        addFeature(optPage, SCREEN_OPTIONS, langBtn); // language first, like ROTTR
         optPage.addView(sectionLabel(R.string.sec_game_data));
         addFeature(optPage, SCREEN_OPTIONS, importBtn);
         addFeature(optPage, SCREEN_OPTIONS, packBtn);
         addBlock(optPage, locationView, 0);
-        addFeature(optPage, SCREEN_OPTIONS, hudBtn);
         if (clearJitBtn != null) addFeature(optPage, SCREEN_OPTIONS, clearJitBtn);
         optPage.addView(sectionLabel(R.string.sec_logs));
         addFeature(optPage, SCREEN_OPTIONS, copyLogBtn);
@@ -1801,7 +1937,7 @@ public class Launcher extends Activity {
         bar.setVisibility(busy ? View.VISIBLE : View.GONE);
     }
 
-    private void unpack(File pack, Runnable afterwards) {
+    private void unpack(File pack, java.util.function.BooleanSupplier afterwards) {
         setBusy(true);
         File dest = bestImportDir(this);
         importer = new GameImporter(this, dest, (file, done, total, bps) -> ui.post(() -> {
@@ -1843,30 +1979,39 @@ public class Launcher extends Activity {
         i.putExtra("game_dir", gameDir(this).getAbsolutePath());
         i.putExtra("user_dir", userDir(this).getAbsolutePath());
         i.putExtra("save_dir", saveDir(this).getAbsolutePath());
-        i.putExtra("res_mode", p.getString(PREF_RES, defaultRes()));
+        i.putExtra("res_mode", currentResMode(p));
         i.putExtra("gfx_preset", p.getString(PREF_PRESET, defaultPreset()));
-        i.putExtra("fps_cap", p.getInt(PREF_FPS, defaultFps()));
+        i.putExtra("fps_cap", fpsCap(p));
         i.putExtra("perf_async", perfPref(p, PREF_PERF_ASYNC));
         i.putExtra("perf_affinity", perfPref(p, PREF_PERF_AFFINITY));
         i.putExtra("perf_latency", perfPref(p, PREF_PERF_LATENCY));
         i.putExtra("perf_cache", perfPref(p, PREF_PERF_CACHE));
-        i.putExtra("perf_light", perfPref(p, PREF_PERF_LIGHT));
         i.putExtra("gfx_scale", p.getInt(PREF_GFX_SCALE, 100));
         i.putExtra("gfx_tex_low", gfxPref(p, PREF_GFX_TEX_LOW));
         i.putExtra("gfx_shadow_low", gfxPref(p, PREF_GFX_SHADOW_LOW));
         i.putExtra("gfx_contact_off", gfxPref(p, PREF_GFX_CONTACT_OFF));
         i.putExtra("gfx_ao_off", gfxPref(p, PREF_GFX_AO_OFF));
-        i.putExtra("gfx_aa_smaa", gfxPref(p, PREF_GFX_AA_SMAA));
         i.putExtra("gfx_aniso_tri", gfxPref(p, PREF_GFX_ANISO_TRI));
         i.putExtra("gfx_cas", gfxPref(p, PREF_GFX_CAS));
         i.putExtra("gfx_vol_off", gfxPref(p, PREF_GFX_VOL_OFF));
         i.putExtra("gfx_tess_off", gfxPref(p, PREF_GFX_TESS_OFF));
         i.putExtra("gfx_ssr_off", gfxPref(p, PREF_GFX_SSR_OFF));
         i.putExtra("gfx_lod_low", gfxPref(p, PREF_GFX_LOD_LOW));
-        i.putExtra("zerofg", p.getInt(PREF_ZEROFG, 0));
+        i.putExtra("aa_mode", aaMode(p));
+        i.putExtra("motion_blur", p.getBoolean(PREF_MOTION_BLUR, false));
+        i.putExtra("depth_of_field", p.getBoolean(PREF_DOF, false));
+        i.putExtra("winfg_x2", p.getBoolean(PREF_WINFG, false));
+        i.putExtra("upscale_mode", upscaleMode(p));
+        i.putExtra("upscale_sharpen", sharpenMode(p));
+        i.putExtra("game_lang", gameLang(p));
         i.putExtra(PREF_TOUCH_LAYOUT, touchLayout(p));
         i.putExtra("pad_popup", p.getBoolean(PREF_PAD_POPUP, true));
         i.putExtra("hud_on", p.getBoolean(PREF_HUD, true));
+        // dxvk-only-v2: exactly "custom" here (with dir/lib) only for a
+        // resolved import; this chooses the Vulkan driver only, the
+        // backend is DXVK 2.7.1 either way. A stale "custom:<deleted>"
+        // pref is normalised to Auto (what the driver row already
+        // shows) instead of reaching native code.
         VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, p);
         if (cd != null) {
             i.putExtra("vk_driver", "custom");
@@ -1874,7 +2019,12 @@ public class Launcher extends Activity {
             i.putExtra("vk_lib", cd.libName);
             i.putExtra("vk_name", cd.name);
         } else {
-            i.putExtra("vk_driver", p.getString(VulkanDriverManager.PREF_DRIVER_MODE, "auto"));
+            String mode = p.getString(VulkanDriverManager.PREF_DRIVER_MODE, "auto");
+            if (mode.startsWith("custom:")) {
+                mode = "auto";
+                p.edit().putString(VulkanDriverManager.PREF_DRIVER_MODE, mode).apply();
+            }
+            i.putExtra("vk_driver", mode);
         }
         startActivity(i);
     }
@@ -2233,7 +2383,8 @@ public class Launcher extends Activity {
                 packFd = getContentResolver().openFileDescriptor(doc, "r");
                 if (packFd == null) { showStatus(R.string.status_pack_unreadable); return; }
                 unpack(null, () -> {
-                    try { android.provider.DocumentsContract.deleteDocument(getContentResolver(), doc); } catch (Exception ignored) { }
+                    try { return android.provider.DocumentsContract.deleteDocument(getContentResolver(), doc); }
+                    catch (Exception ignored) { return false; }
                 });
             } catch (Exception e) {
                 showStatus(getString(R.string.status_pack_unreadable_err, String.valueOf(e.getMessage())));

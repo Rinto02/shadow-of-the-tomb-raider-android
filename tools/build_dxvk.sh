@@ -1,5 +1,8 @@
 #!/bin/sh
 # Prepare DXVK native 1.9.2b (gfx/dxvk/prepare.py) and build the static library.
+# HOST DEV BUILD ONLY on this branch: the Android APK is dxvk-only-v2
+# (DXVK 2.7.1, tools/build_dxvk_android.sh) and tools/fetch_deps.sh no
+# longer fetches 1.9, so this script clones its own pinned copy.
 #   tools/build_dxvk.sh host      -> build/dxvk-host/libhp_dxvk.a   (Linux x86-64, in hp-gfx:1)
 #   tools/build_dxvk.sh android   -> build/dxvk-android/libhp_dxvk.a (NDK arm64)
 set -e
@@ -7,6 +10,11 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd); cd "$ROOT"
 T=${1:-host}
 git config --global --add safe.directory '*' 2>/dev/null || true
 SRC=build/dxvk-src
+if [ ! -d third_party/dxvk-native/.git ]; then
+  mkdir -p third_party
+  git clone -q --depth 1 --branch native-1.9.2b https://github.com/Joshua-Ashton/dxvk-native.git third_party/dxvk-native
+  echo "dxvk-native native-1.9.2b (host dev build only)"
+fi
 if [ ! -f $SRC/PREPARE_SHA256 ] || [ "$(cat $SRC/PREPARE_SHA256)" != "$(sha256sum gfx/dxvk/prepare.py | cut -d' ' -f1)" ]; then
   python3 gfx/dxvk/prepare.py third_party/dxvk-native $SRC
   python3 gfx/dxvk/shaders.py $SRC

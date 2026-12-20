@@ -307,6 +307,8 @@ static void cmdline_init(void)
     snprintf(g_cmdline_a, n, "\"%s\"%s%s", exe_win, args && *args ? " " : "", args ? args : "");
     g_cmdline_w = utf8_to_w16_dup(g_cmdline_a);
 }
+const char *w64_cmdline_a(void) { cmdline_init(); return g_cmdline_a; }
+const uint16_t *w64_cmdline_w(void) { cmdline_init(); return g_cmdline_w; }
 static void GetCommandLineA_(CPU *c) { cmdline_init(); RET((uintptr_t)g_cmdline_a); }
 static void GetCommandLineW_(CPU *c) { cmdline_init(); RET((uintptr_t)g_cmdline_w); }
 static void GetStartupInfoW_(CPU *c) { memset(AP(0), 0, 104); wr32(A(0), 104); RETV(); }
@@ -404,7 +406,7 @@ int w64_reported_cpus(void)
     {
         const char *fe = getenv("W64_FPS_CAP");
         int fcap = (fe && *fe) ? atoi(fe) : 0;
-        int cap = (fcap > 0 && fcap <= 30) ? 4 : 6;
+        int cap = (fcap > 0 && fcap <= 30) ? 4 : fcap >= 90 ? (int)online : 6;
         if ((int)online > cap) {
             cached = cap;
             w64_log("[cpu] reporting %d/%ld logical CPUs (mobile thermal cap, fps=%d)", cached, online, fcap);

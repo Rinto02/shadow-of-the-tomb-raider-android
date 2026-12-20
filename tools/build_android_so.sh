@@ -1,5 +1,9 @@
 #!/bin/sh
-# Build libmain.so + libSDL3.so + libadrenotools hooks (+ bundled Mesa Turnip) for arm64-v8a.
+# Build libmain.so (dxvk-only-v2: DXVK 2.7.1 for every driver) +
+# libdxvk_*.so + libSDL3.so + libadrenotools hooks (+ bundled Mesa
+# Turnip) for arm64-v8a. tools/build_dxvk_android.sh must have staged
+# build/dxvk-modern/lib first (CMake fails loudly if it has not). No
+# DXVK-Native library and no launch probe are built or packaged.
 # env: ANDROID_SDK (default /sdk), JOBS (default 14)
 set -e
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -25,6 +29,8 @@ if [ $# -gt 0 ]; then "$NINJA" -C "$BD" -j"${JOBS:-14}" "$@"; exit $?; fi
 "$NINJA" -C "$BD" -j"${JOBS:-14}" main
 J="$ROOT/android/app/src/main/jniLibs/arm64-v8a"
 mkdir -p "$J"
+# A stale dual-era jniLibs must never leak into the APK.
+rm -f "$J/libmain19.so" "$J/libvkpreflight.so"
 S="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
 "$S" --strip-unneeded -o "$J/libmain.so" "$BD/libmain.so"
 "$S" --strip-unneeded -o "$J/libSDL3.so" "$(find "$BD" -name libSDL3.so | head -1)"
@@ -35,6 +41,13 @@ if [ -d "$BD/adrenotools" ]; then
     [ -n "$SRC" ] && "$S" --strip-unneeded -o "$J/$h" "$SRC"
   done
 fi
+# DXVK 2.7.1 shared libraries (DT_NEEDED from libmain; d3d10core
+# ships alongside, as upstream builds it). Missing = hard failure, never
+# an APK whose libmain cannot load.
+for h in libdxvk_dxgi.so libdxvk_d3d11.so libdxvk_d3d10core.so; do
+  test -f "$ROOT/build/dxvk-modern/lib/$h"
+  "$S" --strip-unneeded -o "$J/$h" "$ROOT/build/dxvk-modern/lib/$h"
+done
 if [ -f "$ROOT/third_party/turnip/libvulkan_turnip.so" ]; then
   cp "$ROOT/third_party/turnip/libvulkan_turnip.so" "$J/libvulkan_turnip.so"
 fi

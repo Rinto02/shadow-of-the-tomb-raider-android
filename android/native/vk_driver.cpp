@@ -23,12 +23,44 @@
 #endif
 
 extern "C" void dxvkAndroidSetInstanceProcAddr(void* entry);
+extern "C" void w64_log_error(const char* fmt, ...);   // runtime/src/core.c, always emits
 
 static char g_vk_summary[256] = "Vulkan driver: System (default)";
 static char g_vk_gpu[128] = "unknown";
+/* dxvk-only-v2: the ACTUAL driver that will serve DXVK 2.7.1, for the
+ * per-driver dxvk271 cache namespace (android_main.c; 2.7.1
+ * itself has no on-disk DXVK shader/state cache). "system" until a custom or
+ * bundled driver passes the adapter probe and is really installed, so
+ * Auto, a missing bundled Turnip and every System-driver fallback all
+ * cache under the driver that actually ran -- never the one selected. */
+static char g_vk_driver_key[160] = "system";
 
 extern "C" const char* sottrGetVulkanDriverSummary(void) { return g_vk_summary; }
 extern "C" const char* sottrGetDetectedGpu(void) { return g_vk_gpu; }
+extern "C" const char* sottrGetVulkanDriverKey(void) { return g_vk_driver_key; }
+
+/* custom-<import id>: an import lives in filesDir/drivers/drv_<time>/,
+ * so its directory name is already a stable, unique per-import id
+ * (re-importing gets a fresh cache). Sanitised to a path component;
+ * the same key the dual-era Java code produced for a normal import, so
+ * the same import keeps the same dxvk271 namespace. */
+static void setCustomDriverKey(const char* dir) {
+    std::string d = dir ? dir : "";
+    while (!d.empty() && d.back() == '/') d.pop_back();
+    auto slash = d.rfind('/');
+    std::string base = slash == std::string::npos ? d : d.substr(slash + 1);
+    for (char& c : base)
+        if (!std::isalnum(static_cast<unsigned char>(c)) && c != '.' && c != '_' && c != '-')
+            c = '_';
+    if (base.empty() || base == "." || base == "..") {
+        unsigned h = 2166136261u;
+        for (char c : d) h = (h ^ static_cast<unsigned char>(c)) * 16777619u;
+        char hex[16];
+        std::snprintf(hex, sizeof hex, "%x", h);
+        base = hex;
+    }
+    std::snprintf(g_vk_driver_key, sizeof g_vk_driver_key, "custom-%s", base.c_str());
+}
 
 static void setSummary(const char* fmt, const char* a, const char* b = "", const char* c = "") {
     std::snprintf(g_vk_summary, sizeof(g_vk_summary), fmt, a ? a : "", b ? b : "", c ? c : "");
@@ -127,8 +159,8 @@ static bool isTurnipAutoGpu(const std::string& raw, uint32_t vendorId, uint32_t 
     if (pos >= lower.size()) return false;
     if (lower[pos] == '6') return true; // Adreno 6xx: always Auto-Turnip
     /* Adreno 7xx shipping legacy Vulkan < 1.3 (e.g. Samsung Tab S8 / S22 Adreno 730 on Qualcomm
-     * 512.615.98 Vulkan 1.1.128) suffers severe RE Engine post-process corruption on stock driver;
-     * bundled Mesa Turnip provides Vulkan 1.4+ and clean rendering. Adreno 7xx >= 1.3 and 8xx
+     * 512.615.98 Vulkan 1.1.128) inherited Auto-Turnip heuristic (SOTTR-unproven);
+     * bundled Mesa Turnip provides newer Vulkan. Adreno 7xx >= 1.3 and 8xx
      * (e.g. Odin 3 Adreno 830) stay on System Vulkan. */
     if (lower[pos] == '7' && sysApiVersion > 0 && sysApiVersion < VK_MAKE_API_VERSION(0, 1, 3, 0))
         return true;
@@ -138,10 +170,22 @@ static bool isTurnipAutoGpu(const std::string& raw, uint32_t vendorId, uint32_t 
 
 extern "C" void sottrLoadCustomVulkanDriver(const char* tempDir) {
 #ifdef SOTTR_ADRENOTOOLS
+    // The custom-driver env is read FIRST: a custom launch does not
+    // query the System Vulkan driver at all (kgsl GPU name only), so
+    // no second driver is touched in this process before the imported
+    // one opens. System/Auto/bundled keep the old two-stage query
+    // (vendor id + API version decide Auto-Turnip there).
+    const char* extDir = std::getenv("SOTTR_VK_DRIVER_DIR");
+    const char* extLib = std::getenv("SOTTR_VK_DRIVER_LIB");
+    const char* extName = std::getenv("SOTTR_VK_DRIVER_NAME");
+    bool isCustom = (extDir && *extDir && extLib && *extLib);
+
     uint32_t vendorId = 0, sysApiVersion = 0;
     std::string detectedGpu = readKgslModel();
-    std::string vkGpu = querySystemVulkanGpu(&vendorId, &sysApiVersion);
-    if (detectedGpu.empty()) detectedGpu = vkGpu;
+    if (!isCustom) {
+        std::string vkGpu = querySystemVulkanGpu(&vendorId, &sysApiVersion);
+        if (detectedGpu.empty()) detectedGpu = vkGpu;
+    }
     if (!detectedGpu.empty()) std::snprintf(g_vk_gpu, sizeof(g_vk_gpu), "%s", detectedGpu.c_str());
 
     Dl_info dli{};
@@ -152,11 +196,6 @@ extern "C" void sottrLoadCustomVulkanDriver(const char* tempDir) {
     hooks.resize(slash + 1);
 
     std::string drvDir, drvLib;
-    const char* extDir = std::getenv("SOTTR_VK_DRIVER_DIR");
-    const char* extLib = std::getenv("SOTTR_VK_DRIVER_LIB");
-    const char* extName = std::getenv("SOTTR_VK_DRIVER_NAME");
-    bool isCustom = (extDir && *extDir && extLib && *extLib);
-
     if (isCustom) {
         drvDir = extDir;
         drvLib = extLib;
@@ -167,30 +206,51 @@ extern "C" void sottrLoadCustomVulkanDriver(const char* tempDir) {
             setSummary("Vulkan driver: System (manual, gpu='%s')", detectedGpu.c_str());
             return;
         }
-        std::string bundled = hooks + "libvulkan_turnip.so";
+        /* bundled-turnip-v1: extractNativeLibs=false, so the dladdr
+         * hooks dir is "base.apk!/lib/arm64-v8a/" -- not a filesystem
+         * path, and access() on it always failed, silently falling
+         * back to System. Java extracts the bundled driver to private
+         * filesDir/bundled_vk and passes SOTTR_BUNDLED_VK_DIR; use
+         * that real path. The hooks dir stays the fallback (and is
+         * still what adrenotools gets for its hook libraries, as the
+         * proven imported-custom path already does). */
+        std::string bundledDir = hooks;
+        if (const char* bd = std::getenv("SOTTR_BUNDLED_VK_DIR"); bd && *bd) {
+            bundledDir = bd;
+            if (bundledDir.back() != '/') bundledDir += '/';
+        }
+        std::string bundled = bundledDir + "libvulkan_turnip.so";
         if (access(bundled.c_str(), R_OK) != 0) {
+            w64_log_error("[driver] bundled-turnip-v1 bundled-access=failed path=%s", bundled.c_str());
             setSummary("Vulkan driver: System (no bundled Turnip, gpu='%s')", detectedGpu.c_str());
             return;
         }
+        w64_log_error("[driver] bundled-turnip-v1 bundled-access=ok path=%s mode=%s",
+                      bundled.c_str(), mode);
         if (std::strcmp(mode, "turnip") == 0) {
-            drvDir = hooks;
+            drvDir = bundledDir;
             drvLib = "libvulkan_turnip.so";
         } else {
             if (!isTurnipAutoGpu(detectedGpu, vendorId, sysApiVersion)) {
                 setSummary("Vulkan driver: System (auto, gpu='%s')", detectedGpu.c_str());
                 return;
             }
-            drvDir = hooks;
+            drvDir = bundledDir;
             drvLib = "libvulkan_turnip.so";
         }
     }
 
     if (!drvDir.empty() && drvDir.back() != '/') drvDir += '/';
+
     void* h = adrenotools_open_libvulkan(RTLD_NOW, ADRENOTOOLS_DRIVER_CUSTOM,
         tempDir && *tempDir ? tempDir : nullptr, hooks.c_str(), drvDir.c_str(), drvLib.c_str(), nullptr, nullptr);
+    w64_log_error("[driver] dxvk-only-v2 driver-open=adrenotools driver=%s%s opened=%d",
+                  drvDir.c_str(), drvLib.c_str(), h != nullptr);
     if (!h && isCustom) {
         std::string fullPath = drvDir + drvLib;
         h = dlopen(fullPath.c_str(), RTLD_NOW | RTLD_LOCAL);
+        w64_log_error("[driver] dxvk-only-v2 driver-open=adrenotools-failed-direct-dlopen driver=%s opened=%d",
+                      fullPath.c_str(), h != nullptr);
     }
     if (h) {
         void* fn = dlsym(h, "vkGetInstanceProcAddr");
@@ -205,12 +265,18 @@ extern "C" void sottrLoadCustomVulkanDriver(const char* tempDir) {
                 return;
             }
             dxvkAndroidSetInstanceProcAddr(fn);
+            if (isCustom) setCustomDriverKey(extDir);
+            else std::snprintf(g_vk_driver_key, sizeof g_vk_driver_key, "bundled-turnip");
             if (isCustom) {
                 std::string full = drvDir + drvLib;
                 setSummary("Vulkan driver: Custom '%s' (%s, gpu='%s')",
                     (extName && *extName) ? extName : drvLib.c_str(),
                     full.c_str(), detectedGpu.c_str());
             } else {
+                /* Sparse proof, always emitted: the bundled driver
+                 * really loaded and passed the adapter probe. */
+                w64_log_error("[driver] bundled-turnip-v1 loaded=mesa-turnip device='%s' path=%s%s",
+                              devName.c_str(), drvDir.c_str(), drvLib.c_str());
                 setSummary("Vulkan driver: Mesa Turnip ('%s', gpu='%s')",
                     devName.empty() ? drvLib.c_str() : devName.c_str(), detectedGpu.c_str());
             }

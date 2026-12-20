@@ -27,15 +27,17 @@ import android.widget.RelativeLayout;
 import android.widget.TextView;
 
 import org.libsdl.app.SDLActivity;
+import org.libsdl.app.SDLSurface;
 
 import java.io.File;
-import java.io.FileOutputStream;
 import java.io.InputStream;
 
 /**
  * Runs Shadow of the Tomb Raider via clean-room on-device precompiled AOT only (no JIT during gameplay):
- * SDL3 hosts the Vulkan surface, input and audio; libmain.so hosts the Win64 runtime,
- * Cranelift ARM64 AOT compiler, WASAPI audio sink, libadrenotools Vulkan loader, and Direct3D 11 via DXVK Native.
+ * SDL3 hosts the Vulkan surface, input and audio; the one game library
+ * (dxvk-only-v2: libmain.so = DXVK 2.7.1 for every Vulkan driver, no
+ * DXVK-Native fallback) hosts the Win64 runtime, Cranelift ARM64
+ * AOT compiler, WASAPI audio sink, libadrenotools Vulkan loader, and Direct3D 11 via DXVK.
  */
 public class SottrActivity extends SDLActivity {
     /** Split perf switch: intent extra wins, else saved pref (inheriting legacy master). */
@@ -81,6 +83,11 @@ public class SottrActivity extends SDLActivity {
     private final Runnable touchStartupConfirm = () -> refreshTouchVisibility("startup-confirm");
 
     private void touchLog(String s) {
+        // sparse-proof-v1: bounded pad/touch proof always exported
+        // (trigger transitions capped at 24, visibility is event-only);
+        // everything else stays behind W64_LOG=1.
+        if (!Launcher.LOG && !s.contains("hw-pad-xinput-only-v2 trigger-fallback")
+                && !s.contains("touch-gamepad-hide-v1")) return;
         android.util.Log.i("SOTTRRecomp", s);
         try { nativeTouchLog(s); } catch (Throwable ignored) { }
     }
@@ -300,8 +307,153 @@ public class SottrActivity extends SDLActivity {
         }
     };
 
+    /* dxvk-only-v2 (branch modern-dxvk): ONE game library, libmain.so =
+     * DXVK 2.7.1, loaded for System / Auto / bundled Turnip / imported
+     * custom drivers alike. The launcher driver setting chooses the
+     * Vulkan driver only -- there is no DXVK-Native library, no backend
+     * selection, no launch probe and no fallback backend in this APK
+     * (user correction over the superseded dual/preflight design). An
+     * unsupported driver fails loudly in DXVK itself (info log:
+     * "Skipping: <reason>" / no adapters; load-store-op-none is
+     * optional in 2.7.1) and the factory guard returns E_FAIL
+     * instead of the old null crash; the game may
+     * still exit on that E_FAIL, and a driver that crashes inside its
+     * own enumeration still crashes. That is the honest price of
+     * DXVK-only, and main/v1.1.0 (DXVK-Native) is untouched.
+     * The custom candidate is still resolved ONCE here and reused by
+     * the env block in onCreate, exactly as before: the launcher
+     * intent wins and says exactly "custom", with dir/lib, only when
+     * findSelected() resolved a real import, so a stale
+     * "custom:<deleted>" pref means Auto; without an intent extra the
+     * saved selection is resolved the same way. The game process is
+     * killed in onDestroy, so a changed driver takes effect on the
+     * next start. The per-driver dxvk271 cache namespace is set
+     * NATIVELY after driver resolution (android_main.c), because
+     * only native code knows what Auto picked or whether a probe
+     * fell back to the System driver; 2.7.1 itself has no on-disk
+     * DXVK shader/state cache. */
+    private boolean driverSelectionResolved;
+    private String intentVkMode;
+    private VulkanDriverManager.CustomDriver customCandidate;
+
+    private VulkanDriverManager.CustomDriver resolveCustomCandidate() {
+        if (!driverSelectionResolved) {
+            driverSelectionResolved = true;
+            android.content.Intent in = getIntent();
+            intentVkMode = in != null ? in.getStringExtra("vk_driver") : null;
+            if ("custom".equals(intentVkMode)) {
+                String dir = in.getStringExtra("vk_dir");
+                String lib = in.getStringExtra("vk_lib");
+                if (dir != null && !dir.isEmpty() && lib != null && !lib.isEmpty()) {
+                    String name = in.getStringExtra("vk_name");
+                    customCandidate = new VulkanDriverManager.CustomDriver(
+                            new File(dir).getName(), name != null ? name : lib, dir, lib);
+                }
+                // "custom" without dir/lib is malformed, not a candidate:
+                // the env block passes the mode through exactly as
+                // before (native sees no dir/lib and takes its Auto
+                // branch), still on DXVK 2.7.1.
+            } else if (intentVkMode == null) {
+                customCandidate = VulkanDriverManager.findSelected(this,
+                        getSharedPreferences(Launcher.PREFS, MODE_PRIVATE));
+            }
+            // Any other intent mode (system / turnip / auto / stale
+            // "custom:<deleted>") is deliberately not a candidate, even
+            // if the saved pref still points at an import.
+        }
+        return customCandidate;
+    }
+
+    /* bundled-turnip-v1: extractNativeLibs=false keeps
+     * libvulkan_turnip.so inside the APK, so native access() on the
+     * dladdr "base.apk!/lib/..." path always failed and Auto (Adreno
+     * 6xx) / forced Bundled Turnip silently fell back to System on
+     * every phone, even though the APK ships the driver. Extract it
+     * once to private filesDir/bundled_vk (re-extract when the size
+     * or CRC32 no longer matches the APK entry, e.g. after an update)
+     * and hand native the real directory. Imported custom drivers
+     * already live in private storage and are unaffected. */
+    private void extractBundledTurnip() {
+        try {
+            File dir = new File(getFilesDir(), "bundled_vk");
+            dir.mkdirs();
+            File out = new File(dir, "libvulkan_turnip.so");
+            try (java.util.zip.ZipFile z = new java.util.zip.ZipFile(getApplicationInfo().sourceDir)) {
+                java.util.zip.ZipEntry e = z.getEntry("lib/arm64-v8a/libvulkan_turnip.so");
+                if (e == null) {
+                    Log.w("SOTTRRecomp", "[driver] bundled-turnip-v1 extract=missing-in-apk");
+                    return;
+                }
+                boolean ok = out.isFile() && out.length() == e.getSize()
+                        && crc32(out) == e.getCrc();
+                if (!ok) {
+                    File tmp = new File(dir, "libvulkan_turnip.so.tmp");
+                    try (InputStream is = z.getInputStream(e);
+                         java.io.FileOutputStream fos = new java.io.FileOutputStream(tmp)) {
+                        byte[] buf = new byte[262144];
+                        int n;
+                        while ((n = is.read(buf)) > 0) fos.write(buf, 0, n);
+                    }
+                    if (tmp.length() != e.getSize() || crc32(tmp) != e.getCrc()) {
+                        tmp.delete();
+                        Log.w("SOTTRRecomp", "[driver] bundled-turnip-v1 extract=crc-mismatch");
+                        return;
+                    }
+                    if (out.exists()) out.delete();
+                    if (!tmp.renameTo(out)) {
+                        Log.w("SOTTRRecomp", "[driver] bundled-turnip-v1 extract=rename-failed");
+                        return;
+                    }
+                }
+                out.setReadable(true, false);
+                out.setExecutable(true, false);
+                nativeSetenv("SOTTR_BUNDLED_VK_DIR", dir.getAbsolutePath());
+                Log.i("SOTTRRecomp", "[driver] bundled-turnip-v1 extracted=" + out.getAbsolutePath()
+                        + " size=" + out.length() + " crc-ok=1 reused=" + (ok ? 1 : 0));
+            }
+        } catch (Throwable t) {
+            Log.w("SOTTRRecomp", "[driver] bundled-turnip-v1 extract=failed " + t);
+        }
+    }
+
+    private static long crc32(File f) {
+        java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+        try (InputStream is = new java.io.FileInputStream(f)) {
+            byte[] buf = new byte[262144];
+            int n;
+            while ((n = is.read(buf)) > 0) crc.update(buf, 0, n);
+        } catch (Throwable t) {
+            return -1;
+        }
+        return crc.getValue();
+    }
+
     @Override protected String[] getLibraries() {
+        /* loggers-off (ROTTR 483261b): DXVK's logger is a static built
+         * when the .so loads, so native setenv in SDL_main is too late.
+         * SDL calls getLibraries() before loading anything; W64_LOG=1
+         * debugging keeps info. dxvk-only-v2: always libmain. */
+        try {
+            android.system.Os.setenv("DXVK_LOG_LEVEL", Launcher.LOG ? "info" : "none", true);
+        } catch (Throwable ignored) { }
         return new String[] { "SDL3", "main" };
+    }
+
+    /** Steam spelling -> ISO 639-1 for the runtime locale shim. */
+    private static String isoLang(String steam) {
+        switch (steam) {
+            case "french": return "fr";
+            case "italian": return "it";
+            case "german": return "de";
+            case "spanish": return "es";
+            case "polish": return "pl";
+            case "brazilian": return "pt";
+            case "russian": return "ru";
+            case "schinese": case "tchinese": return "zh";
+            case "koreana": return "ko";
+            case "arabic": return "ar";
+            default: return "en";
+        }
     }
 
     @Override protected String[] getArguments() {
@@ -324,7 +476,7 @@ public class SottrActivity extends SDLActivity {
     static native void nativeMouseButton(int btn, boolean down);
     static native long[] nativeBootStats();
     static native long[] nativeHudStats();
-    static native String nativeHudBadge();
+    // nativeHudBadge: dead (zero callers), declaration removed
     static native int nativeRumbleAmplitude();
     static native void nativeRumbleInit(int present, int amplitude, int sdk);
 
@@ -388,7 +540,7 @@ public class SottrActivity extends SDLActivity {
             vibrator = null;
             Log.w("SOTTRRecomp", "[rumble] sottr-rumble-v1 vibrator lookup failed: " + t);
         }
-        Log.i("SOTTRRecomp", "[rumble] sottr-rumble-v1 vibrator=" + (vibrator != null ? 1 : 0)
+        if (Launcher.LOG) Log.i("SOTTRRecomp", "[rumble] sottr-rumble-v1 vibrator=" + (vibrator != null ? 1 : 0)
                 + " amplitude-control=" + (rumbleAmplitude ? 1 : 0)
                 + " heavy-only threshold=128");
         try {
@@ -431,7 +583,7 @@ public class SottrActivity extends SDLActivity {
         if (amp > 0 && !rumbleAmplitude) amp = 255;
         if (nativeAmp > 0 && !rumbleFirstLogged) {
             rumbleFirstLogged = true;
-            Log.i("SOTTRRecomp", "[rumble] sottr-rumble-v1 first nonzero native-amplitude="
+            if (Launcher.LOG) Log.i("SOTTRRecomp", "[rumble] sottr-rumble-v1 first nonzero native-amplitude="
                     + nativeAmp + " phone-amplitude=" + amp
                     + " amplitude-control=" + (rumbleAmplitude ? 1 : 0)
                     + " (raw motors in runtime.log first nonzero line)");
@@ -465,6 +617,7 @@ public class SottrActivity extends SDLActivity {
         initRumble();   // sottr-rumble-v1; polling starts in onResume
         android.content.Intent in = getIntent();
         SharedPreferences prefs = getSharedPreferences(Launcher.PREFS, MODE_PRIVATE);
+        Launcher.migrateGfxRealV1(prefs);
         // sottr-native-touch-v1: intent extra wins, else the saved
         // layout; absent/invalid is Native (old Auto/On/Off never read).
         touchLayout = (in != null && in.hasExtra(Launcher.PREF_TOUCH_LAYOUT))
@@ -595,20 +748,49 @@ public class SottrActivity extends SDLActivity {
 
         /* Graphics preset & FPS cap */
         String preset = (in != null && in.hasExtra("gfx_preset")) ? in.getStringExtra("gfx_preset") : prefs.getString(Launcher.PREF_PRESET, "balanced");
-        int fpsCap = (in != null && in.hasExtra("fps_cap")) ? in.getIntExtra("fps_cap", 60) : prefs.getInt(Launcher.PREF_FPS, 60);
+        if (!"low".equals(preset) && !"high".equals(preset)) preset = "balanced";
+        int fpsCap = (in != null && in.hasExtra("fps_cap")) ? in.getIntExtra("fps_cap", 60) : Launcher.fpsCap(prefs);
+        if (fpsCap != 30 && fpsCap != 60 && fpsCap != 90 && fpsCap != 120) fpsCap = 60;
         nativeSetenv("W64_GFX_PRESET", preset);
         nativeSetenv("W64_FPS_CAP", String.valueOf(fpsCap));
+        /* gfx-real-v1/winfg-v1/upscale-v1: always explicit on or off, so
+         * a stale env can never enable a path. Language is the one
+         * exception: "game" sets NO env, preserving the old stub and
+         * the language saved in-game. */
+        String aa = (in != null && in.hasExtra("aa_mode")) ? in.getStringExtra("aa_mode") : Launcher.aaMode(prefs);
+        if (!"off".equals(aa) && !"smaa".equals(aa)) aa = "taa";
+        boolean motionBlur = (in != null && in.hasExtra("motion_blur")) ? in.getBooleanExtra("motion_blur", false)
+                : prefs.getBoolean(Launcher.PREF_MOTION_BLUR, false);
+        boolean dof = (in != null && in.hasExtra("depth_of_field")) ? in.getBooleanExtra("depth_of_field", false)
+                : prefs.getBoolean(Launcher.PREF_DOF, false);
+        boolean winfg = (in != null && in.hasExtra("winfg_x2")) ? in.getBooleanExtra("winfg_x2", false)
+                : prefs.getBoolean(Launcher.PREF_WINFG, false);
+        String upscale = (in != null && in.hasExtra("upscale_mode")) ? in.getStringExtra("upscale_mode") : Launcher.upscaleMode(prefs);
+        if (!"sgsr1".equals(upscale) && !"fsr1".equals(upscale)) upscale = "off";
+        String sharpen = (in != null && in.hasExtra("upscale_sharpen")) ? in.getStringExtra("upscale_sharpen") : Launcher.sharpenMode(prefs);
+        if (!"low".equals(sharpen) && !"high".equals(sharpen)) sharpen = "default";
+        nativeSetenv("W64_AA_MODE", aa);
+        nativeSetenv("W64_MOTION_BLUR", motionBlur ? "1" : "0");
+        nativeSetenv("W64_DOF", dof ? "1" : "0");
+        nativeSetenv("SOTTR_WINFG", winfg ? "2" : "0");
+        nativeSetenv("SOTTR_UPSCALE", upscale);
+        nativeSetenv("SOTTR_UPSCALE_SHARP", sharpen);
+        String gameLang = (in != null && in.hasExtra("game_lang")) ? in.getStringExtra("game_lang") : Launcher.gameLang(prefs);
+        boolean langOk = false;
+        for (String l : Launcher.GAME_LANGS) langOk |= l.equals(gameLang);
+        if (langOk) {
+            nativeSetenv("SOTTR_STEAM_LANG", gameLang);
+            nativeSetenv("W64_LANG", isoLang(gameLang));
+        } else gameLang = "game";
         /* Split perf switches: each feature its own env, unset inherits legacy master. */
         boolean perfAsync = perfExtra(in, prefs, "perf_async", Launcher.PREF_PERF_ASYNC);
         boolean perfAffinity = perfExtra(in, prefs, "perf_affinity", Launcher.PREF_PERF_AFFINITY);
         boolean perfLatency = perfExtra(in, prefs, "perf_latency", Launcher.PREF_PERF_LATENCY);
         boolean perfCache = perfExtra(in, prefs, "perf_cache", Launcher.PREF_PERF_CACHE);
-        boolean perfLight = perfExtra(in, prefs, "perf_light", Launcher.PREF_PERF_LIGHT);
         nativeSetenv("W64_PERF_ASYNC", perfAsync ? "1" : "0");
         nativeSetenv("W64_PERF_AFFINITY", perfAffinity ? "1" : "0");
         nativeSetenv("W64_PERF_LATENCY", perfLatency ? "1" : "0");
         nativeSetenv("W64_PERF_CACHE", perfCache ? "1" : "0");
-        nativeSetenv("W64_PERF_LIGHT", perfLight ? "1" : "0");
         /* Graphics compression switches: each its own env, native forces the
          * matching game registry value at launch (see sottr_apply_gfx_switches). */
         nativeSetenv("W64_GFX_SCALE", String.valueOf(
@@ -619,7 +801,6 @@ public class SottrActivity extends SDLActivity {
             {"gfx_shadow_low", Launcher.PREF_GFX_SHADOW_LOW, "W64_GFX_SHADOW_LOW"},
             {"gfx_contact_off", Launcher.PREF_GFX_CONTACT_OFF, "W64_GFX_CONTACT_OFF"},
             {"gfx_ao_off", Launcher.PREF_GFX_AO_OFF, "W64_GFX_AO_OFF"},
-            {"gfx_aa_smaa", Launcher.PREF_GFX_AA_SMAA, "W64_GFX_AA_SMAA"},
             {"gfx_aniso_tri", Launcher.PREF_GFX_ANISO_TRI, "W64_GFX_ANISO_TRI"},
             {"gfx_cas", Launcher.PREF_GFX_CAS, "W64_GFX_CAS"},
             {"gfx_vol_off", Launcher.PREF_GFX_VOL_OFF, "W64_GFX_VOL_OFF"},
@@ -629,19 +810,16 @@ public class SottrActivity extends SDLActivity {
         };
         for (String[] g : gfxSwitches) {
             boolean on = (in != null && in.hasExtra(g[0]))
-                    ? in.getBooleanExtra(g[0], true) : Launcher.gfxPref(prefs, g[1]);
+                    ? in.getBooleanExtra(g[0], false) : Launcher.gfxPref(prefs, g[1]);
             nativeSetenv(g[2], on ? "1" : "0");
         }
-        /* ZeroFG frame generation multiplier (0=off, 2/3/4); native presenter
-         * hook in gfx/dxvk/zerofg_presenter.cpp, default off. */
-        nativeSetenv("SOTTR_ZEROFG", String.valueOf(
-                (in != null && in.hasExtra("zerofg")) ? in.getIntExtra("zerofg", 0)
-                        : prefs.getInt(Launcher.PREF_ZEROFG, 0)));
         nativeSetenv("W64_PERF_TWEAKS",
-                (perfAsync || perfAffinity || perfLatency || perfCache || perfLight) ? "1" : "0");
+                (perfAsync || perfAffinity || perfLatency || perfCache) ? "1" : "0");
         android.view.WindowManager.LayoutParams lp = getWindow().getAttributes();
         /* Most 120 Hz OLED panels reject 30 Hz and fall back to 120 Hz; request 60 Hz (exact 2x divider) for 30 FPS. */
-        lp.preferredRefreshRate = (fpsCap <= 30) ? 60f : (float) fpsCap;
+        /* Win-FG on: panel must show both frames (2x cap, max 120). */
+        lp.preferredRefreshRate = winfg ? (float) Math.min(120, fpsCap * 2)
+                : (fpsCap <= 30) ? 60f : (float) fpsCap;
         getWindow().setAttributes(lp);
 
         /* Vulkan driver selection (Auto / Bundled Turnip / System / Custom .zip/.so) */
@@ -651,47 +829,78 @@ public class SottrActivity extends SDLActivity {
         File mesaCache = new File(getCacheDir(), "mesa_cache");
         mesaCache.mkdirs();
         nativeSetenv("SOTTR_MESA_CACHE_DIR", mesaCache.getAbsolutePath());
-        String vkMode = (in != null && in.hasExtra("vk_driver")) ? in.getStringExtra("vk_driver") : null;
-        if ("custom".equals(vkMode)) {
-            nativeSetenv("SOTTR_VK_DRIVER", "custom");
-            nativeSetenv("SOTTR_VK_DRIVER_DIR", in.getStringExtra("vk_dir"));
-            nativeSetenv("SOTTR_VK_DRIVER_LIB", in.getStringExtra("vk_lib"));
-            nativeSetenv("SOTTR_VK_DRIVER_NAME", in.getStringExtra("vk_name"));
-        } else if (vkMode != null) {
+        /* dxvk-only-v2: the candidate resolved once above, reused
+         * verbatim for the env. Driver selection only -- libmain /
+         * DXVK 2.7.1 is already loaded whatever this says. */
+        VulkanDriverManager.CustomDriver custom = resolveCustomCandidate();
+        String vkMode;
+        if (custom != null) {
+            vkMode = "custom";
+            nativeSetenv("SOTTR_VK_DRIVER", vkMode);
+            nativeSetenv("SOTTR_VK_DRIVER_DIR", custom.dirPath);
+            nativeSetenv("SOTTR_VK_DRIVER_LIB", custom.libName);
+            nativeSetenv("SOTTR_VK_DRIVER_NAME", custom.name);
+        } else if (intentVkMode != null) {
+            // A stale "custom:<deleted>" is not a native mode; it means Auto
+            // (the launcher label already reads Auto for it). System /
+            // bundled Turnip / Auto pass through exactly as before.
+            vkMode = intentVkMode.startsWith("custom:") ? "auto" : intentVkMode;
             nativeSetenv("SOTTR_VK_DRIVER", vkMode);
         } else {
-            VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, prefs);
-            if (cd != null) {
-                nativeSetenv("SOTTR_VK_DRIVER", "custom");
-                nativeSetenv("SOTTR_VK_DRIVER_DIR", cd.dirPath);
-                nativeSetenv("SOTTR_VK_DRIVER_LIB", cd.libName);
-                nativeSetenv("SOTTR_VK_DRIVER_NAME", cd.name);
-            } else {
-                nativeSetenv("SOTTR_VK_DRIVER", prefs.getString(VulkanDriverManager.PREF_DRIVER_MODE, "auto"));
-            }
+            String saved = prefs.getString(VulkanDriverManager.PREF_DRIVER_MODE, "auto");
+            vkMode = saved.startsWith("custom:") ? "auto" : saved;
+            nativeSetenv("SOTTR_VK_DRIVER", vkMode);
         }
+        /* bundled-turnip-v1: only Auto / forced Bundled Turnip need
+         * the extracted driver; System and imported custom skip it. */
+        if ("turnip".equals(vkMode) || "auto".equals(vkMode)) extractBundledTurnip();
+        /* dxvk-only-v2: no cache env from Java. Native code makes
+         * the dxvk271 namespace after it knows the ACTUAL driver
+         * (system / bundled-turnip / custom-<import>, each under
+         * user/dxvk_cache/<key>/dxvk271), so Auto and a failed custom
+         * probe can never share another driver's namespace. 2.7.1
+         * has no shader-cache env; driver caches stay Mesa/System. */
+        if (Launcher.LOG) Log.i("SOTTRRecomp", "[driver] dxvk-only-v2 backend=dxvk-2.7.1 driver=" + vkMode
+                + " lib=libmain no-native-fallback=1");
 
-        /* Internal render resolution scaling (preserving exact device aspect ratio) */
+        /* RenderRes: same source the launcher label prints. Panel-equal
+         * size keeps the old native path (no fixed surface/render env).
+         * Upscaling: only the surface is panel-sized, and only when the
+         * render is smaller; game/DXGI/registry stay internal. */
         String resMode = (in != null && in.hasExtra("res_mode")) ? in.getStringExtra("res_mode") : prefs.getString(Launcher.PREF_RES, "720");
-        if (!"native".equals(resMode)) {
-            int maxW = "540".equals(resMode) ? 960 : "900".equals(resMode) ? 1600 : "1080".equals(resMode) ? 1920 : 1280;
-            DisplayMetrics dm = new DisplayMetrics();
-            getWindowManager().getDefaultDisplay().getRealMetrics(dm);
-            int w = Math.max(dm.widthPixels, dm.heightPixels), h = Math.min(dm.widthPixels, dm.heightPixels);
-            if (w > maxW) {
-                int sw = maxW, sh = Math.round((float) h * maxW / w / 16f) * 16;
+        int[] panel = Launcher.panelSize(this);
+        int[] rs = RenderRes.renderSize(resMode, panel[0], panel[1]);
+        boolean smaller = rs[0] < panel[0] || rs[1] < panel[1];
+        if (!"off".equals(upscale) && smaller) {
+            mSurface.setLayoutParams(new RelativeLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            mSurface.getHolder().setFixedSize(panel[0], panel[1]);
+            nativeSetenv("SOTTR_SURFACE_SIZE", panel[0] + "x" + panel[1]);
+            nativeSetenv("W64_RENDER_SIZE", rs[0] + "x" + rs[1]);
+        } else {
+            nativeSetenv("SOTTR_SURFACE_SIZE", "");
+            if (smaller) {
                 mSurface.setLayoutParams(new RelativeLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-                mSurface.getHolder().setFixedSize(sw, sh);
-                nativeSetenv("W64_RENDER_SIZE", sw + "x" + sh);
+                mSurface.getHolder().setFixedSize(rs[0], rs[1]);
+                nativeSetenv("W64_RENDER_SIZE", rs[0] + "x" + rs[1]);
             }
         }
+        SDLSurface.setRenderSize(rs[0], rs[1]); // mouse/pen in render pixels
+        if (Launcher.LOG) Log.i("SOTTRRecomp", "[gfx] gfx-real-v1 res=" + RenderRes.normalizeResMode(resMode)
+                + " render=" + rs[0] + "x" + rs[1] + " panel=" + panel[0] + "x" + panel[1]
+                + " preset=" + preset + " aa=" + aa + " motionblur=" + (motionBlur ? 1 : 0)
+                + " dof=" + (dof ? 1 : 0) + " fps=" + fpsCap
+                + " winfg-v1=" + (winfg ? "x2" : "off") + " upscale-v1=" + upscale
+                + " sharpen=" + sharpen + " surface="
+                + (!"off".equals(upscale) && smaller ? panel[0] + "x" + panel[1] : "render")
+                + " lang=" + gameLang + " hud-honest-v1=measured-presents");
     }
 
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
         int kc = event.getKeyCode();
         handleTriggerKey(event);
         // hw-pad-xinput-only-v2: only phone system Back sends Esc; a
-        // gamepad/joystick BACK/B falls through to SDL as a pad button.
+        // gamepad/joystick BACK/B must
+        // fall through to SDL as a pad button (ROTTR hw-pad fix).
         InputDevice dev = event.getDevice();
         int allSources = event.getSource() | (dev != null ? dev.getSources() : 0);
         boolean padSource = (allSources & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD

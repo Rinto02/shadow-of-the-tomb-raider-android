@@ -26,6 +26,8 @@ static void screen_init(void)
     done = 1;
     const char *s = getenv("W64_SCREEN");
     if (s) sscanf(s, "%dx%d", &g_sw, &g_sh);
+    const char *fe=getenv("W64_FPS_CAP"); int hz=fe?atoi(fe):60;
+    g_hz=(hz==30||hz==60||hz==90||hz==120)?hz:60;
 }
 void w64_user32_set_screen(int w, int h) { screen_init(); g_sw = w; g_sh = h; }
 
@@ -983,6 +985,7 @@ static int key_down_now(int vk) {
     return 1;
 }
 void w64_user32_mouse_pos(int x, int y) { g_mx = x; g_my = y; }
+void w64_user32_clear_input(void){ memset(g_keys,0,sizeof g_keys); memset(g_key_pressed,0,sizeof g_key_pressed); memset(g_key_hold_until,0,sizeof g_key_hold_until); }
 int w64_user32_key_down(int vk) { return vk >= 0 && vk < 256 && key_down_now(vk); }
 static void GetKeyState_(CPU *c) { int vk = AI(0) & 0xFF; int down = key_down_now(vk);
     if (down && (vk == 0x0D || vk == 0x1B)) { static unsigned n; if (n++ < 20) w64_log("[input] GetKeyState vk=%#x -> down", vk); }
@@ -1146,8 +1149,16 @@ static void ri_push(uint32_t type, const void *data, size_t n)
     if (mh && mh != h) q_post(mh, 0x00FF, 0, lp);
 }
 /* mouse: relative motion, RI_MOUSE_* button flags, wheel in 120ths */
+static int g_di_dx, g_di_dy, g_di_wheel; /* DirectInput SysMouse poll accumulator */
+void w64_user32_mouse_delta(int *dx,int *dy,int *wheel){
+    *dx=__atomic_exchange_n(&g_di_dx,0,__ATOMIC_RELAXED);
+    *dy=__atomic_exchange_n(&g_di_dy,0,__ATOMIC_RELAXED);
+    *wheel=__atomic_exchange_n(&g_di_wheel,0,__ATOMIC_RELAXED); }
 void w64_user32_raw_mouse(int dx, int dy, uint16_t buttons, int16_t wheel)
 {
+    __atomic_fetch_add(&g_di_dx,dx,__ATOMIC_RELAXED);
+    __atomic_fetch_add(&g_di_dy,dy,__ATOMIC_RELAXED);
+    __atomic_fetch_add(&g_di_wheel,wheel,__ATOMIC_RELAXED);
     uint8_t m[24] = { 0 };
     uint16_t bf = buttons | (wheel ? 0x0400 : 0);
     memcpy(m + 4, &bf, 2); memcpy(m + 6, &wheel, 2);
@@ -1525,17 +1536,35 @@ void w64_user32_click(int x, int y)
     w64_user32_raw_mouse(0, 0, 0x0002, 0);
     w64_user32_post_input(0x0202, 0, (uint64_t)(uint16_t)x | ((uint64_t)(uint16_t)y << 16));
 }
-void w64_user32_mouse_button(int btn, int down) /* btn 1=LMB 2=RMB */
+void w64_user32_mouse_button(int btn, int down) /* VK: 1=L 2=R 4=M 5=X1 6=X2 (ROTTR re2-wiring-v1) */
 {
     uint64_t main_h = w64_user32_main_window();
     if (main_h && down) post_activation(main_h, "mouse");
-    w64_log("[input] mouse btn=%d down=%d -> main=%#llx", btn, down, (unsigned long long)main_h);
     w64_user32_key_state(btn, down);
-    uint16_t rf = btn == 1 ? (down ? 0x0001 : 0x0002) : (down ? 0x0004 : 0x0008);
-    w64_user32_raw_mouse(0, 0, rf, 0);
-    uint32_t msg = btn == 1 ? (down ? 0x0201 : 0x0202) : (down ? 0x0204 : 0x0205);
-    w64_user32_post_input(msg, down ? (btn == 1 ? 1 : 2) : 0,
+    uint16_t rf; uint32_t msg, mk;
+    switch (btn) {
+    case 2: rf=down?0x0004:0x0008; msg=down?0x0204:0x0205; mk=0x0002; break;
+    case 4: rf=down?0x0010:0x0020; msg=down?0x0207:0x0208; mk=0x0010; break;
+    case 5: rf=down?0x0040:0x0080; msg=down?0x020B:0x020C; mk=0x0020|(1u<<16); break;
+    case 6: rf=down?0x0100:0x0200; msg=down?0x020B:0x020C; mk=0x0040|(2u<<16); break;
+    default: rf=down?0x0001:0x0002; msg=down?0x0201:0x0202; mk=0x0001; break;
+    }
+    w64_user32_raw_mouse(0,0,rf,0);
+    w64_user32_post_input(msg, down?mk:(mk&0xFFFF0000u),
                           (uint64_t)(uint16_t)g_mx | ((uint64_t)(uint16_t)g_my << 16));
+}
+void w64_user32_mouse_move(int x,int y,int dx,int dy)
+{
+    w64_user32_mouse_pos(x,y);
+    if (dx||dy) w64_user32_raw_mouse(dx,dy,0,0);
+    w64_user32_post_input(0x0200,0,(uint64_t)(uint16_t)x|((uint64_t)(uint16_t)y<<16));
+}
+void w64_user32_mouse_wheel(int delta) /* 120/notch */
+{
+    if (!delta) return;
+    w64_user32_raw_mouse(0,0,0,(int16_t)delta);
+    w64_user32_post_input(0x020A,(uint64_t)(uint32_t)(delta<<16),
+                          (uint64_t)(uint16_t)g_mx|((uint64_t)(uint16_t)g_my<<16));
 }
 void w64_user32_key(int vk, int down)
 {

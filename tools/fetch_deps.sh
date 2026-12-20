@@ -1,6 +1,9 @@
 #!/bin/sh
 # Fetch the pinned third-party sources used by the build into third_party/ (never committed):
-#   - dxvk-native (zlib, Direct3D 11 -> Vulkan) at tag native-1.9.2b
+#   - DXVK v2.7.1 (zlib, Direct3D 11 -> Vulkan), pinned c3dd74b, recursive
+#     (dxvk-only-v2: the only Android backend, libmain + libdxvk_*.so;
+#     DXVK-Native 1.9 is NOT fetched here -- the Linux host dev build
+#     fetches its own copy in tools/build_dxvk.sh)
 #   - SDL 3.2.12 (zlib, Android window/input/gamepad/audio)
 #   - libadrenotools (BSD-2-Clause, custom Vulkan driver loader)
 #   - Mesa Turnip v26.0.0-R8 GMEM (MIT, Adreno 6xx/7xx Vulkan driver)
@@ -9,17 +12,25 @@ set -e
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 TP=$ROOT/third_party
 
-DXVK_REPO=https://github.com/Joshua-Ashton/dxvk-native.git
-DXVK_TAG=native-1.9.2b
+DXVK_REPO=https://github.com/doitsujin/dxvk.git
+DXVK_TAG=v2.7.1
+DXVK_COMMIT=c3dd74be6baec53786d4e064a572185b70347a17
 
 mkdir -p "$TP/dl"
 cd "$TP"
 get() { [ -s "$2" ] || curl -fsSL -o "$2" "$1"; }
 
-if [ ! -d dxvk-native/.git ]; then
-  git clone -q --depth 1 --branch "$DXVK_TAG" "$DXVK_REPO" dxvk-native
-  echo "dxvk-native $DXVK_TAG"
+# New directory name on purpose: CI deps restore-keys can restore a
+# third_party from the DXVK-Native 1.9 build, and the old fetch only
+# checked that .git existed. Verify the exact pinned commit and
+# submodule presence every time; reclone anything else.
+git config --global --add safe.directory '*' 2>/dev/null || true
+if [ ! -d dxvk-2.7.1/.git ] || [ "$(git -C dxvk-2.7.1 rev-parse HEAD 2>/dev/null)" != "$DXVK_COMMIT" ] || [ ! -f dxvk-2.7.1/include/vulkan/include/vulkan/vulkan.h ]; then
+  rm -rf dxvk-2.7.1
+  git clone -q --depth 1 --shallow-submodules --branch "$DXVK_TAG" --recurse-submodules "$DXVK_REPO" dxvk-2.7.1
 fi
+[ "$(git -C dxvk-2.7.1 rev-parse HEAD)" = "$DXVK_COMMIT" ] || { echo "DXVK pin mismatch" >&2; exit 1; }
+echo "DXVK $DXVK_TAG $DXVK_COMMIT"
 
 [ -d SDL3-3.2.12 ] || {
   get https://github.com/libsdl-org/SDL/releases/download/release-3.2.12/SDL3-3.2.12.tar.gz dl/SDL3-3.2.12.tar.gz

@@ -29,6 +29,7 @@ void* hp_wsi_window_handle(void);
 void hp_wsi_present_begin(void);
 void hp_wsi_present_end(void);
 void w64_sem_release(uint64_t h);
+int w64_native_image(uint64_t va);   // runtime/src/native_call.c: game library + DXVK libraries
 }
 
 extern "C" HRESULT WINAPI D3D11CreateDevice(IDXGIAdapter*, D3D_DRIVER_TYPE, HMODULE, UINT,
@@ -60,8 +61,14 @@ template <class T> int probe(void* self, uint64_t fn, const Slot* slots, int n) 
     IUnknown* u = static_cast<IUnknown*>(self);
     void** vt0 = *reinterpret_cast<void***>(self);
     int cand = 0;       // only ask the object (QueryInterface) when fn sits in one of the slots
+    // dxvk-modern-v2: a small DXVK vtable (factory) is probed for
+    // context-sized slot indexes; never read a slot outside the
+    // registered host images, where a shared library's segment
+    // may simply end.
     for (int i = 0; i < n; i++)
-        if (slots[i].idx >= 0 && reinterpret_cast<uint64_t>(vt0[slots[i].idx]) == fn) cand = 1;
+        if (slots[i].idx >= 0 &&
+            w64_native_image(reinterpret_cast<uint64_t>(vt0 + slots[i].idx)) &&
+            reinterpret_cast<uint64_t>(vt0[slots[i].idx]) == fn) cand = 1;
     if (!cand) return 0;
     void* p = nullptr;
     if (FAILED(u->QueryInterface(__uuidof(T), &p)) || !p) return 0;
@@ -70,7 +77,9 @@ template <class T> int probe(void* self, uint64_t fn, const Slot* slots, int n) 
     if (!same) return 0;
     void** vt = *reinterpret_cast<void***>(self);
     for (int i = 0; i < n; i++)
-        if (slots[i].idx >= 0 && reinterpret_cast<uint64_t>(vt[slots[i].idx]) == fn) return slots[i].kind;
+        if (slots[i].idx >= 0 &&
+            w64_native_image(reinterpret_cast<uint64_t>(vt + slots[i].idx)) &&
+            reinterpret_cast<uint64_t>(vt[slots[i].idx]) == fn) return slots[i].kind;
     return 0;
 }
 
@@ -602,7 +611,13 @@ extern "C" int32_t hp_native_desc_call(int kind, void* self, uint64_t fn, void* 
 
 extern "C" int32_t hp_d3d11_create_device(void* adapter, uint32_t driver, uint32_t flags, const void* levels,
                                           uint32_t nlevels, uint32_t sdk, void** device, void* level, void** context) {
+#ifndef __ANDROID__
     if (!getenv("DXVK_STATE_CACHE_PATH") && w64_userdir[0]) setenv("DXVK_STATE_CACHE_PATH", w64_userdir, 0);
+#else
+    // 2.7.1 has no DXVK shader/state-cache env at all (verified in
+    // pinned c3dd74b); android_main.c sets only our internal
+    // SOTTR_DXVK_CACHE_DIR dxvk271 namespace for logging/config.
+#endif
 #ifndef __ANDROID__
     // host test: present into an X window (Xvfb), sized like the runtime's screen
     if (!hp_wsi_window_handle()) {
@@ -611,7 +626,44 @@ extern "C" int32_t hp_d3d11_create_device(void* adapter, uint32_t driver, uint32
         hp_wsi_host_open(w, h);
     }
 #endif
+    {   // Once: backend + cache namespace + log level actually in
+        // effect, so a device log never has to guess which DXVK ran.
+        // 2.7.1 has no on-disk DXVK shader/state cache, no
+        // VkPipelineCache and no DXVK_ASYNC (upstream compiler
+        // workers); do not log dead knobs as live.
+        static int once;
+        if (!once) {
+            once = 1;
+#ifndef __ANDROID__
+            w64_log_error("[dxvk] host dev build backend=dxvk-native-1.9 state-cache-path=%s",
+                          getenv("DXVK_STATE_CACHE_PATH") ? getenv("DXVK_STATE_CACHE_PATH") : "(unset)");
+#else
+            w64_log_error("[dxvk] dxvk-only-v2 DXVK 2.7.1 backend=dxvk-2.7.1 winfg-gipa=1 cache=dxvk271 cache-namespace=%s DXVK_LOG_LEVEL=%s",
+                          getenv("SOTTR_DXVK_CACHE_DIR") ? getenv("SOTTR_DXVK_CACHE_DIR") : "(unset)",
+                          getenv("DXVK_LOG_LEVEL") ? getenv("DXVK_LOG_LEVEL") : "(unset)");
+#endif
+        }
+    }
     flags &= ~uint32_t(D3D11_CREATE_DEVICE_DEBUG);
+#ifdef __ANDROID__
+    {   // dxvk-modern-v3 (ROTTR): exact guest arguments, sparse
+        // (device creation only). ROTTR's failing CI #37 call was
+        // the no-output feature-level probe DXVK answers S_FALSE
+        // for; prove the output pointers and requested levels
+        // instead of inferring them. Arguments pass through unchanged.
+        char lv[96] = "-";
+        if (levels && nlevels) {
+            size_t n = 0;
+            for (uint32_t i = 0; i < nlevels && i < 8; i++)
+                n += size_t(std::snprintf(lv + n, sizeof lv - n, "%s%#x", i ? "," : "",
+                                          unsigned(static_cast<const uint32_t*>(levels)[i])));
+        }
+        w64_log_error("[d3d11] dxvk-only-v2 create-device adapter=%p driver=%u flags=%#x sdk=%u levels=%u [%s] out-device=%d out-level=%d out-context=%d probe=%d",
+                      adapter, driver, flags, sdk, nlevels, lv,
+                      device != nullptr, level != nullptr, context != nullptr,
+                      !device && !context);
+    }
+#endif
     HRESULT hr = D3D11CreateDevice(static_cast<IDXGIAdapter*>(adapter), D3D_DRIVER_TYPE(driver), nullptr, flags,
                                    static_cast<const D3D_FEATURE_LEVEL*>(levels), nlevels, sdk,
                                    reinterpret_cast<ID3D11Device**>(device), static_cast<D3D_FEATURE_LEVEL*>(level),
@@ -620,7 +672,10 @@ extern "C" int32_t hp_d3d11_create_device(void* adapter, uint32_t driver, uint32
     if (device && *device) fl = static_cast<ID3D11Device*>(*device)->GetFeatureLevel();
     w64_log("[d3d11] D3D11CreateDevice(adapter %p, driver %u, flags %#x, %u levels) -> %#x, feature level %#x",
             adapter, driver, flags, nlevels, unsigned(hr), fl);
-    if (hr != 0)
+    // FAILED, not hr != 0: a no-output feature-level probe is
+    // answered S_FALSE (1) by DXVK, which is success, not a failure
+    // line in every device log.
+    if (FAILED(hr))
         w64_log_error("[d3d11] D3D11CreateDevice failed hr=%#x adapter=%p driver=%u flags=%#x levels=%u",
                       unsigned(hr), adapter, driver, flags, nlevels);
     return hr;
@@ -635,7 +690,34 @@ extern "C" int32_t hp_dxgi_create_factory(uint32_t flags, const void* riid, void
     if (!g_dxgi_factory) {
         HRESULT hr = CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&g_dxgi_factory));
         w64_log("[dxgi] CreateDXGIFactory(flags %#x) -> %#x %p", flags, unsigned(hr), g_dxgi_factory);
-        if (FAILED(hr)) { *out = nullptr; return hr; }
+        // Factory guard: a previous-backend device test crashed
+        // here when DXVK skipped the only device and factory
+        // creation came back with no factory to QueryInterface on.
+        // dxvk-only-v2 has no fallback backend and no launch probe,
+        // so this IS the unsupported-driver path: DXVK 2.7.1's info
+        // log above says why the device was skipped (in 2.7.1
+        // VK_KHR_load_store_op_none is optional, ENABLE_EXT false in
+        // src/dxvk/dxvk_device_info.cpp, so that old rejection
+        // should not recur -- other requirements still can), and a
+        // failed or empty factory is a loud E_FAIL to the guest,
+        // never a null dereference and never a silent exit.
+        // Residual: the game may exit on that E_FAIL, and a driver
+        // that crashes inside its own enumeration still crashes.
+        // S_FALSE with a factory is success and passes, as before.
+        if (FAILED(hr) || !g_dxgi_factory) {
+#ifdef __ANDROID__
+            w64_log_error("[dxgi] dxvk-only-v2 FAILED CreateDXGIFactory1 backend=dxvk-2.7.1 driver=%s actual=%s hr=%#x factory=%p flags=%#x; returning E_FAIL, no DXVK-Native fallback, no adapters is not a crash (see DXVK Skipping line above; game may exit on E_FAIL)",
+                          getenv("SOTTR_VK_DRIVER") ? getenv("SOTTR_VK_DRIVER") : "(unset)",
+                          getenv("SOTTR_VK_DRIVER_ACTUAL") ? getenv("SOTTR_VK_DRIVER_ACTUAL") : "(unset)",
+                          unsigned(hr), g_dxgi_factory, flags);
+#else
+            w64_log_error("[dxgi] FAILED CreateDXGIFactory1 hr=%#x factory=%p flags=%#x; returning E_FAIL",
+                          unsigned(hr), g_dxgi_factory, flags);
+#endif
+            g_dxgi_factory = nullptr;
+            *out = nullptr;
+            return E_FAIL;
+        }
     }
     return g_dxgi_factory->QueryInterface(*static_cast<const IID*>(riid), out);
 }
@@ -753,7 +835,13 @@ extern "C" int32_t hp_native_present(int kind, void* self, uint64_t fn, uint32_t
     static unsigned long n, bad;
     n++;
     __atomic_store_n(&g_frame, n, __ATOMIC_RELAXED);
-    if (!(flags & DXGI_PRESENT_TEST)) {
+    // hud-honest-v1: count ONLY a present DXVK actually submitted
+    // (S_OK = image acquired + blit/present queued in 2.7.1
+    // PresentImage). CI124 counted every non-TEST guest Present call
+    // whatever the HRESULT, so occluded/E_FAIL/device-reset calls
+    // inflated the HUD. WSI isOccluded/isMinimized are always false,
+    // so S_OK is exact; a hang stops the counter and age grows.
+    if (hr == S_OK && !(flags & DXGI_PRESENT_TEST)) {
         uint64_t now_ns = mono_ns();
         uint64_t prev_ns = g_hud_last_ns.exchange(now_ns, std::memory_order_relaxed);
         if (prev_ns && now_ns > prev_ns) {
@@ -811,12 +899,33 @@ extern "C" int32_t hp_native_present(int kind, void* self, uint64_t fn, uint32_t
             sc2->Release();
         }
     }
-    if (n == 1 || n == 100 || n == 1000) w64_log("[dxgi] %lu presents", n);
-    static struct timespec t0;
-    if (n % 300 == 1) {
-        struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
-        if (n > 1) w64_log("[dxgi] %.1f fps", 300.0 / ((t.tv_sec - t0.tv_sec) + (t.tv_nsec - t0.tv_nsec) / 1e9));
-        t0 = t;
-    }
+    { /* proof-v2: sparse, ALWAYS exported (w64_log_error, not gated
+       * w64_log). CI126 first boot was black with no present line at
+       * all, so cold-compile vs never-presented was undecidable.
+       * First real present, first S_OK, then one measured summary
+       * per 600 S_OK presents; black-screen hang = line 1 absent or
+       * summaries stop, slow compile = long gap before first S_OK. */
+      static unsigned long ok = 0;
+      static uint64_t t_first = 0, t_win = 0;
+      if (!(flags & DXGI_PRESENT_TEST)) {
+          uint64_t now = mono_ns();
+          if (!t_first) {
+              t_first = t_win = now;
+              w64_log_error("[dxgi] proof-v2 first-present hr=%#x sync=%u flags=%#x render=%s surface=%s winfg=%s upscale=%s",
+                            unsigned(hr), sync, flags,
+                            getenv("W64_RENDER_SIZE") ? getenv("W64_RENDER_SIZE") : "<unset>",
+                            getenv("SOTTR_SURFACE_SIZE") ? getenv("SOTTR_SURFACE_SIZE") : "<render>",
+                            getenv("SOTTR_WINFG") ? getenv("SOTTR_WINFG") : "<unset>",
+                            getenv("SOTTR_UPSCALE") ? getenv("SOTTR_UPSCALE") : "<unset>");
+          }
+          if (hr == S_OK && ++ok == 1)
+              w64_log_error("[dxgi] proof-v2 first-ok-present after=%.2fs presents=%lu",
+                            (now - t_first) / 1e9, n);
+          if (hr == S_OK && ok && ok % 600 == 0) {
+              w64_log_error("[dxgi] proof-v2 summary ok=%lu presents=%lu bad=%lu window-fps=%.1f",
+                            ok, n, bad, now > t_win ? 600.0 / ((now - t_win) / 1e9) : 0.0);
+              t_win = now;
+          }
+      } }
     return hr;
 }

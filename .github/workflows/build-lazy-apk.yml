@@ -22,10 +22,10 @@ on:
         required: false
         default: false
       release_tag:
-        description: 'Release tag name when publish_release=true (e.g. v1.1.0)'
+        description: 'Release tag name when publish_release=true (e.g. v1.2.0)'
         type: string
         required: false
-        default: 'v1.1.0'
+        default: 'v1.2.0'
 
 permissions:
   contents: write
@@ -50,7 +50,7 @@ jobs:
       # Source invariants only (mapping, HERBS wheel, Native default,
       # EN/DE strings); cheap, and before any expensive build step.
       - name: Check native touch invariants (sottr-native-touch-v1)
-        run: python3 tools/check_native_touch.py
+        run: python3 tools/check_native_touch.py && python3 tests/check_upscale_spirv.py
 
       - name: Free runner disk space
         run: |
@@ -139,9 +139,9 @@ jobs:
         with:
           path: |
             .ci-cache/ccache
-          key: native-${{ hashFiles('docker/Dockerfile', 'android/native/CMakeLists.txt', 'gfx/dxvk/CMakeLists.txt') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: native-${{ hashFiles('docker/Dockerfile', 'android/native/CMakeLists.txt', 'tools/build_dxvk_android.sh', 'gfx/dxvk_modern/**', 'gfx/dxvk/**', 'gfx/winfg/**', 'gfx/upscale/**', 'gfx/hp_d3d11.cpp', 'android/native/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            native-${{ hashFiles('docker/Dockerfile', 'android/native/CMakeLists.txt', 'gfx/dxvk/CMakeLists.txt') }}-
+            native-${{ hashFiles('docker/Dockerfile', 'android/native/CMakeLists.txt', 'tools/build_dxvk_android.sh', 'gfx/dxvk_modern/**', 'gfx/dxvk/**', 'gfx/winfg/**', 'gfx/upscale/**', 'gfx/hp_d3d11.cpp', 'android/native/**') }}-
             native-
 
       - name: Restore Gradle cache
@@ -216,10 +216,148 @@ jobs:
           SOTTR_KEY_ALIAS: sottrrecomp
           SOTTR_KEY_PASSWORD: ${{ secrets.SOTTR_KEY_PASSWORD }}
         run: |
-          chmod +x build.sh tools/build.sh tools/build_android_so.sh tools/fetch_deps.sh
+          chmod +x build.sh tools/build.sh tools/build_android_so.sh tools/build_dxvk_android.sh tools/fetch_deps.sh
           ./build.sh --clean
           ls -lh out/*.apk out/SHA256SUMS.txt
           cat out/SHA256SUMS.txt
+
+      # dxvk-only-v2 artifact proof, before anything is uploaded: the
+      # ONE game library + the real DXVK 2.7.1 shared libraries in the
+      # APK, libmain19/libvkpreflight ABSENT (a stale dual-era library
+      # or a relabelled dual build fails here), the markers the code
+      # actually logs, DT_NEEDED wiring, no versioned DXVK soname,
+      # Win-FG/upscale, no ZeroFG/RE-INI, AOT-only, and the host COM-ranges test. Signing is the
+      # existing stable-keystore step above + apksigner verify in
+      # tools/build.sh, unchanged. Every grep below is a literal in the
+      # source (no symbol-visibility guesses: CI #120 died on exactly
+      # that, in the now-removed probe). CI green here is build proof
+      # only, never device proof.
+      - name: Verify artifact (dxvk-only-v2 libs, markers, no game files)
+        run: |
+          ls -lh out/
+          APK="$(ls out/ShadowOfTheTombRaider-Android-AOT-*.apk | head -n1)"
+          test -n "$APK" && test -s "$APK"
+          unzip -l "$APK" > /tmp/apk-list.txt
+          grep -E "lib/arm64-v8a/.*\.so" /tmp/apk-list.txt
+          for l in libmain.so libdxvk_dxgi.so libdxvk_d3d11.so libdxvk_d3d10core.so libSDL3.so; do
+            grep -q -F "lib/arm64-v8a/$l" /tmp/apk-list.txt || { echo "::error::missing from APK: $l"; exit 1; }
+          done
+          # DXVK-only: no DXVK-Native game library, no launch probe.
+          ! grep -q -F 'libmain19.so' /tmp/apk-list.txt
+          ! grep -q -F 'libvkpreflight.so' /tmp/apk-list.txt
+          J=android/app/src/main/jniLibs/arm64-v8a
+          strings "$J/libmain.so" > /tmp/libmain.strings
+          unzip -p "$APK" 'classes*.dex' | strings > /tmp/dex.strings
+          # libmain: SOTTR dxvk-only-v2 wiring/COM markers (the strings
+          # in gfx/dxvk_modern + runtime/src/native_call.c) + Win-FG/upscale.
+          grep -m1 -F 'dxvk-only-v2 DXVK 2.7.1' /tmp/libmain.strings
+          grep -m1 -F 'dxvk-only-v2 DXVK 2.7.1 com-libs=' /tmp/libmain.strings
+          grep -m1 -F '[dxvk] com range %s code' /tmp/libmain.strings
+          grep -m1 -F 'dxvk-only-v2 FAILED com range registration' /tmp/libmain.strings
+          grep -m1 -F 'dxvk-only-v2 DXVK 2.7.1 libs-wired=' /tmp/libmain.strings
+          grep -m1 -F 'dxvk-only-v2 create-device adapter=' /tmp/libmain.strings
+          grep -m1 -F 'SOTTR_DXVK_EXE_PATH' /tmp/libmain.strings
+          grep -m1 -F 'winfg-gipa=1 cache=dxvk271' /tmp/libmain.strings
+          grep -m1 -F 'winfg-v1 Win-FG x2 %s (SOTTR_WINFG=%s) model=3 alpha=0.50 single-flight=1' /tmp/libmain.strings
+          grep -m1 -F 'winfg-v1 ACTIVE first generated frame presented' /tmp/libmain.strings
+          grep -m1 -F 'winfg-v1 summary presents' /tmp/libmain.strings
+          grep -m1 -F 'upscale-v1 mode=%s (SOTTR_UPSCALE=%s) sharpen=%s surface=%s spatial-only=1' /tmp/libmain.strings
+          grep -m1 -F 'upscale-v1 ACTIVE mode=' /tmp/libmain.strings
+          grep -m1 -F 'upscale-v1 GATE FAILED' /tmp/libmain.strings
+          grep -m1 -F 'upscale-v1 summary presents' /tmp/libmain.strings
+          grep -m1 -F 'SOTTR_SURFACE_SIZE' /tmp/libmain.strings
+          # proof-v2: guest _dup2 cannot kill stderr.log, presenter and
+          # present/surface proof always exported, compiler threads not
+          # capped at 2 on a cold cache.
+          grep -m1 -F 'proof-v2 _dup2(%d, %d) refused' /tmp/libmain.strings
+          grep -m1 -F 'proof-v2 first-present hr=' /tmp/libmain.strings
+          grep -m1 -F 'proof-v2 first-ok-present' /tmp/libmain.strings
+          grep -m1 -F 'proof-v2 summary ok=' /tmp/libmain.strings
+          grep -m1 -F 'sparse-proof-v1=present+device+input' /tmp/libmain.strings
+          grep -m1 -F 'proof-v2 surface buffers=' /tmp/libmain.strings
+          grep -m1 -F 'proof-v2 switches async=partial' /tmp/libmain.strings
+          grep -m1 -F 'upstream-default' /tmp/libmain.strings
+          ! grep -qi 'zerofg' /tmp/libmain.strings
+          ! grep -q -F 'FramerateSetting' /tmp/libmain.strings
+          ! grep -q -F 'PCTextureQuality' /tmp/libmain.strings
+          ! grep -q -F 'sottr_config.ini' /tmp/libmain.strings
+          ! grep -rn -E 'FramerateSetting|PCTextureQuality|sottr_config\.ini' android/native gfx --include='*.c' --include='*.cpp'
+          # dxvk-only-v2: actual-driver cache-namespace line + namespaces, driver
+          # open, unsupported-driver factory guard, relaxedBarriers left
+          # at the upstream default (no True line can be written).
+          grep -m1 -F '[driver] dxvk-only-v2 backend=dxvk-2.7.1 driver=%s actual=%s cache-namespace=%s' /tmp/libmain.strings
+          grep -m1 -F '%s/dxvk_cache/%s/dxvk271' /tmp/libmain.strings
+          grep -m1 -F 'bundled-turnip' /tmp/libmain.strings
+          # bundled-turnip-v1: Java extracts the bundled driver from the
+          # APK to private bundled_vk (extractNativeLibs=false made the
+          # dladdr APK-internal path unreachable); native uses the real
+          # extracted path and logs sparse loaded proof.
+          grep -q -F 'lib/arm64-v8a/libvulkan_turnip.so' /tmp/apk-list.txt
+          grep -m1 -F 'SOTTR_BUNDLED_VK_DIR' /tmp/libmain.strings
+          grep -m1 -F 'bundled-turnip-v1 bundled-access=ok' /tmp/libmain.strings
+          grep -m1 -F 'bundled-turnip-v1 loaded=mesa-turnip' /tmp/libmain.strings
+          grep -m1 -F 'custom-%s' /tmp/libmain.strings
+          grep -m1 -F 'dxvk-only-v2 driver-open=adrenotools' /tmp/libmain.strings
+          grep -m1 -F 'dxvk-only-v2 FAILED CreateDXGIFactory1 backend=dxvk-2.7.1' /tmp/libmain.strings
+          grep -m1 -F 'relaxed-barriers=upstream-default' /tmp/libmain.strings
+          ! grep -q -F 'd3d11.relaxedBarriers = True' /tmp/libmain.strings
+          ! grep -q -F 'dual-dxvk' /tmp/libmain.strings
+          ! grep -q -F 'backend=dxvk-native-1.9' /tmp/libmain.strings
+          ! grep -q -F 'vkpreflight' /tmp/libmain.strings
+          # AOT-only, unchanged: the locked-miss fatal in the runtime.
+          grep -m1 -F 'AOT miss: unharvested guest target' /tmp/libmain.strings
+          grep -m1 -F 'no JIT fallback' /tmp/libmain.strings
+          # Java: always libmain, driver mode only, diagnostic header.
+          grep -m1 -F 'dxvk-only-v2' /tmp/dex.strings
+          grep -m1 -F '[driver] dxvk-only-v2 backend=dxvk-2.7.1 driver=' /tmp/dex.strings
+          grep -m1 -F 'no-native-fallback=1' /tmp/dex.strings
+          grep -m1 -F 'bundled-turnip-v1' /tmp/dex.strings
+          grep -m1 -F 'SOTTR_BUNDLED_VK_DIR' /tmp/dex.strings
+          grep -m1 -F 'bundled_vk' /tmp/dex.strings
+          grep -m1 -F 'lib/arm64-v8a/libvulkan_turnip.so' /tmp/dex.strings
+          grep -m1 -F 'DXVK Backend (selected): dxvk-only-v2 backend=dxvk-2.7.1 (libmain, every driver; no DXVK-Native fallback)' /tmp/dex.strings
+          grep -m1 -F 'aot-compile-v3' /tmp/dex.strings
+          ! grep -q -F 'dual-dxvk' /tmp/dex.strings
+          ! grep -q -F 'vkpreflight' /tmp/dex.strings
+          ! grep -q -F 'main19' /tmp/dex.strings
+          # Real DXVK 2.7.1 libraries, taken from the APK itself.
+          unzip -p "$APK" lib/arm64-v8a/libdxvk_d3d11.so > /tmp/dxvk_d3d11.so
+          unzip -p "$APK" lib/arm64-v8a/libdxvk_dxgi.so > /tmp/dxvk_dxgi.so
+          strings /tmp/dxvk_d3d11.so > /tmp/dxvk_d3d11.strings
+          strings /tmp/dxvk_dxgi.so > /tmp/dxvk_dxgi.strings
+          grep -m1 -F 'dxvk-only-v2 DXVK 2.7.1 (c3dd74b)' /tmp/dxvk_d3d11.strings
+          grep -m1 -F 'dxvk-only-v2 DXVK 2.7.1 (c3dd74b)' /tmp/dxvk_dxgi.strings
+          grep -m1 -F 'winfg-gipa=1' /tmp/dxvk_d3d11.strings
+          grep -m1 -F 'winfg-gipa=1' /tmp/dxvk_dxgi.strings
+          grep -m1 -F 'upscale-v1 dxvk271 1:1 top-left src=' /tmp/dxvk_d3d11.strings
+          grep -m1 -F 'SOTTR_UPSCALE_SRC' /tmp/dxvk_d3d11.strings
+          ! grep -qi 'zerofg' /tmp/dxvk_d3d11.strings
+          ! grep -qi 'zerofg' /tmp/dxvk_dxgi.strings
+          grep -m1 -F 'Found device:' /tmp/dxvk_d3d11.strings
+          grep -m1 -F 'dxvk-modern-v3 shared Vulkan device reused call=' /tmp/dxvk_d3d11.strings
+          grep -m1 -F 'dxvk-modern-v3 shared Vulkan device created call=' /tmp/dxvk_dxgi.strings
+          grep -m1 -F 'dxvk-only-v2 pipeline-library khr=' /tmp/dxvk_d3d11.strings
+          grep -m1 -F 'dxvk-modern-v5 present-alpha=forced-1 swapchain-format=' /tmp/dxvk_d3d11.strings
+          # dxvk-modern-v6: EXT load-store-op-none alias, in BOTH DXVK
+          # libraries (with no probe and no fallback, DXVK itself must
+          # accept an EXT-only driver). CI #120 compiled v6 fine but its
+          # verify died before these greps; they run for real here.
+          grep -m1 -F 'dxvk-modern-v6 load-store-op-none choice=' /tmp/dxvk_d3d11.strings
+          grep -m1 -F 'dxvk-modern-v6 load-store-op-none choice=' /tmp/dxvk_dxgi.strings
+          grep -m1 -F 'SOTTR_DXVK_EXE_PATH' /tmp/dxvk_d3d11.strings
+          ! grep -q -F 'cutscene=missing' /tmp/dxvk_d3d11.strings
+          ! grep -q -F 'cutscene=missing' /tmp/dxvk_dxgi.strings
+          # Linkage: libmain DT_NEEDEDs both DXVK libraries, and no
+          # versioned soname anywhere (a libdxvk_*.so.0 cannot load
+          # from an APK).
+          readelf -d "$J/libmain.so" | grep NEEDED
+          readelf -d "$J/libmain.so" | grep -q 'libdxvk_d3d11.so'
+          readelf -d "$J/libmain.so" | grep -q 'libdxvk_dxgi.so'
+          ! readelf -d /tmp/dxvk_d3d11.so | grep -E 'libdxvk_[a-z0-9]*\.so\.'
+          ! readelf -d /tmp/dxvk_dxgi.so | grep -E 'libdxvk_[a-z0-9]*\.so\.'
+          cc -std=c11 -Wall -Wextra -Werror tests/test_native_ranges.c -o /tmp/test_native_ranges && /tmp/test_native_ranges
+          ! grep -Eiq '\.(exe|tiger)$' /tmp/apk-list.txt
+          echo "dxvk-only-v2 artifact verify PASS (build proof only, device-unproven)"
 
       # ---- Save caches even if the build failed (if: always()) ----
       # Per-run unique keys: a cache entry is immutable, so reusing the
@@ -237,7 +375,8 @@ jobs:
         if: always()
         run: |
           if [ -f third_party/SDL3-3.2.12/CMakeLists.txt ] \
-             && [ -d third_party/dxvk-native/src ] \
+             && [ -f third_party/dxvk-2.7.1/meson.build ] \
+             && [ -f third_party/dxvk-2.7.1/include/vulkan/include/vulkan/vulkan.h ] \
              && [ -f third_party/libadrenotools/CMakeLists.txt ]; then
             echo "ok=true" >> "$GITHUB_OUTPUT"
           else
@@ -268,7 +407,7 @@ jobs:
         with:
           path: |
             .ci-cache/ccache
-          key: native-${{ hashFiles('docker/Dockerfile', 'android/native/CMakeLists.txt', 'gfx/dxvk/CMakeLists.txt') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: native-${{ hashFiles('docker/Dockerfile', 'android/native/CMakeLists.txt', 'tools/build_dxvk_android.sh', 'gfx/dxvk_modern/**', 'gfx/dxvk/**', 'gfx/winfg/**', 'gfx/upscale/**', 'gfx/hp_d3d11.cpp', 'android/native/**') }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Save Gradle cache
         if: always()
@@ -294,9 +433,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="${{ github.event.inputs.release_tag || 'v1.1.0' }}"
+          TAG="${{ github.event.inputs.release_tag || 'v1.2.0' }}"
           APK=$(ls out/ShadowOfTheTombRaider-Android-AOT-*.apk | head -n 1)
-          NOTES="**On-device precompiled AOT only** (no Lazy JIT, no JIT during gameplay; zero copyrighted game files). Bring your own legal PC copy: import your **PC Shadow of the Tomb Raider (DirectX 11)** folder or ZIP/ZIP64 pack, and on first launch your phone precompiles your own \`SOTTR.exe\` to ARM64 (Cranelift) and locks the local cache before the game starts. Graphics via DXVK-Native. No game files, AOT cache, or saves are included or shared. See CHANGELOG.md for what changed and what is not yet device-proven. https://github.com/Rinto02/shadow-of-the-tomb-raider-android"
+          NOTES="**On-device precompiled AOT only** (no Lazy JIT, no JIT during gameplay; zero copyrighted game files). Bring your own legal PC copy: import your **PC Shadow of the Tomb Raider (DirectX 11)** folder or ZIP/ZIP64 pack, and on first launch your phone precompiles your own \`SOTTR.exe\` to ARM64 (Cranelift) and locks the local cache before the game starts. Graphics via DXVK 2.7.1 (modern-dxvk, DXVK-only). No game files, AOT cache, or saves are included or shared. See CHANGELOG.md for what changed and what is not yet device-proven. https://github.com/Rinto02/shadow-of-the-tomb-raider-android"
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG already exists — refusing to clobber canonically signed release APK with ephemeral CI key."
             exit 0

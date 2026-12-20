@@ -2473,13 +2473,6 @@ static void k32_WritePrivateProfileStringW_(CPU *c)
     ini_resolve_path(f8, rpath, sizeof rpath, 0);
     ini_resolve_path(f8, wpath, sizeof wpath, 1);
 
-    /* Never let in-game preset changes switch sottr_config.ini to DirectX12 (DXVK D3D11 backend only). */
-    if (key8 && val8 &&
-        (strcasecmp(key8, "TargetPlatform") == 0 || strcasecmp(key8, "PCDXver") == 0 || strcasecmp(key8, "Capability") == 0) &&
-        strncasecmp(val8, "DirectX12", 9) == 0) {
-        free(val8);
-        val8 = strdup("DirectX11");
-    }
 
     if (getenv("W64_INI_LOG")) {
         w64_log("[ini] Write [%s] %s = %s (file=%s -> %s)", sec8, key8 ? key8 : "(del-sec)", val8 ? val8 : "(del-key)", f8, wpath);

@@ -250,11 +250,11 @@ public class PadView extends View implements TouchOverlay {
         small.setTextAlign(Paint.Align.CENTER);
         loadCustom();
         // Sparse: once per PadView (editor open / game launch), never per frame.
-        android.util.Log.i("SOTTRRecomp", "[input] sottr-editor-tabs-v1 tabs=GAME/AIM/WEAPON/NAV"
+        if (Launcher.LOG) android.util.Log.i("SOTTRRecomp", "[input] sottr-editor-tabs-v1 tabs=GAME/AIM/WEAPON/NAV"
                 + " custom=" + (hasSavedLayout ? 1 : 0) + " count=" + savedCount);
         if (!yFixLogged) {
             yFixLogged = true;
-            android.util.Log.i("SOTTRRecomp", "[input] sottr-y-map-fix-v1 touch-y=xinput-only other-mirrors=kept");
+            if (Launcher.LOG) android.util.Log.i("SOTTRRecomp", "[input] sottr-y-map-fix-v1 touch-y=xinput-only other-mirrors=kept");
         }
         handler.postDelayed(contextPoll, 600);
     }
@@ -443,7 +443,7 @@ public class PadView extends View implements TouchOverlay {
             .putInt(PREF_PAD_OPACITY, Math.round(opacity * 100)).apply();
         // Only writer of pad_custom: Cancel/Back never reach here.
         hasSavedLayout = true; savedCount = btns.length + 2;
-        android.util.Log.i("SOTTRRecomp", "[input] sottr-editor-tabs-v1 saved custom=1 count=" + savedCount);
+        if (Launcher.LOG) android.util.Log.i("SOTTRRecomp", "[input] sottr-editor-tabs-v1 saved custom=1 count=" + savedCount);
     }
 
     @Override protected void onSizeChanged(int w, int h, int ow, int oh) {

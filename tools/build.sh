@@ -111,22 +111,22 @@ PYEOF
   ls -lh "$AOT_ASSETS"
 fi
 
-echo "== 3/7 prepare DXVK Native D3D11 & compile built-in Vulkan shaders"
-SRC=build/dxvk-src
-if [ ! -f "$SRC/PREPARE_SHA256" ] || [ "$(cat "$SRC/PREPARE_SHA256")" != "$(sha256sum gfx/dxvk/prepare.py | cut -d' ' -f1)" ]; then
-  git config --global --add safe.directory '*' 2>/dev/null || true
-  python3 gfx/dxvk/prepare.py third_party/dxvk-native "$SRC"
-  python3 gfx/dxvk/shaders.py "$SRC"
-fi
+echo "== 3/7 build DXVK 2.7.1 (Meson, Android WSI, dxvk-only-v2; the only Android backend)"
+sh tools/build_dxvk_android.sh third_party/dxvk-2.7.1 "$NDK"
+
 
 echo "== 4/7 compile native Android libraries (arm64-v8a, 16-KiB aligned)"
 W64_LAZY_JIT=1 sh tools/build_android_so.sh
 
 echo "== 5/7 verify clean-room ELF invariants (0 lifted symbols, 16-KiB PT_LOAD)"
-LIFTED=$("$NM" -D android/app/src/main/jniLibs/arm64-v8a/libmain.so 2>/dev/null | grep -cE " sub_14[0-9a-f]{6}" || true)
-[ "$LIFTED" = "0" ] || { echo "ERROR: lifted symbols found in libmain.so ($LIFTED)"; exit 1; }
-"$READELF" -lW android/app/src/main/jniLibs/arm64-v8a/libmain.so | grep LOAD
-echo "Clean-room ELF check PASS (0 lifted symbols)"
+# The one game library (dxvk-only-v2).
+for LIB in libmain.so; do
+  test -f "android/app/src/main/jniLibs/arm64-v8a/$LIB"
+  LIFTED=$("$NM" -D "android/app/src/main/jniLibs/arm64-v8a/$LIB" 2>/dev/null | grep -cE " sub_14[0-9a-f]{6}" || true)
+  [ "$LIFTED" = "0" ] || { echo "ERROR: lifted symbols found in $LIB ($LIFTED)"; exit 1; }
+  "$READELF" -lW "android/app/src/main/jniLibs/arm64-v8a/$LIB" | grep LOAD
+done
+echo "Clean-room ELF check PASS (0 lifted symbols in libmain.so)"
 
 echo "== 6/7 generate procedural launcher icons"
 if [ ! -f android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png ] || [ ! -f docs/icon_512.png ] || [ -n "$FORCE" ]; then

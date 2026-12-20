@@ -175,7 +175,7 @@ public class NativePadView extends View implements TouchOverlay {
     };
     private final Runnable pulseClear = () -> { pulseBits = 0; recompute(); };
 
-    private static void log(String s) { Log.i("SOTTRRecomp", "[touch] " + MARKER + " " + s); }
+    private static void log(String s) { if (Launcher.LOG) Log.i("SOTTRRecomp", "[touch] " + MARKER + " " + s); }
 
     // Gamepad classification (real external pad, uinput-xiaomi guard,
     // diagnostics) lives only in PadView; SottrActivity asks it and

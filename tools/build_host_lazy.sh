@@ -1,5 +1,9 @@
 #!/bin/sh
 # Linux x86-64 Lazy JIT host build for Shadow of the Tomb Raider.
+# Host dev build is DXVK-Native 1.9 only (build/dxvk-host/libhp_dxvk.a);
+# shared code picks that path with !defined(__ANDROID__). The Android
+# APK is dxvk-only-v2 DXVK 2.7.1 (tools/build_dxvk_android.sh) and
+# builds none of this.
 set -e
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
@@ -18,7 +22,7 @@ mkdir -p build/host-lazy/rt
 RT="-O1 -g -DW64_LAZY_JIT=1 -Wall -Wno-unused-function -Wno-unused-variable -fwrapv -fno-strict-aliasing -ffp-contract=off -Iruntime/include -Iruntime/src -Ithird_party/stb"
 for f in runtime/src/*.c runtime/include/eh64.c host/main.c; do
   o=build/host-lazy/rt/$(basename "$f" .c).o
-  if [ ! -f "$o" ] || [ "$f" -nt "$o" ] || [ runtime/src/w64.h -nt "$o" ] || [ runtime/include/cpu64.h -nt "$o" ]; then
+  if [ ! -f "$o" ] || [ "$f" -nt "$o" ] || [ runtime/src/w64.h -nt "$o" ] || [ runtime/include/cpu64.h -nt "$o" ] || [ tools/build_host_lazy.sh -nt "$o" ]; then
     clang $RT -c "$f" -o "$o"
   fi
 done
@@ -26,7 +30,7 @@ done
 D=build/dxvk-src
 DX="-DDXVK_NATIVE -DDXVK_PLATFORM_LINUX -DNOMINMAX -I$D -I$D/include -I$D/src/util -I$D/include/native -I$D/include/native/windows -I$D/include/native/directx -I$D/generated"
 o=build/host-lazy/rt/hp_d3d11.o
-if [ ! -f "$o" ] || [ gfx/hp_d3d11.cpp -nt "$o" ]; then
+if [ ! -f "$o" ] || [ gfx/hp_d3d11.cpp -nt "$o" ] || [ tools/build_host_lazy.sh -nt "$o" ]; then
   clang++ -std=c++17 -O1 -g -w $DX -c gfx/hp_d3d11.cpp -o "$o"
 fi
 

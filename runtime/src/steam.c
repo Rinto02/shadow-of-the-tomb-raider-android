@@ -485,6 +485,24 @@ static int g_nseen;
 
 static void make_iface(CPU *c, const char *ver);
 
+/* Launcher Language: exact Steam spellings for SOTTR's 12 Steam
+ * languages. Unset/invalid = OLD behaviour exactly ("english" in every
+ * slot incl. available list), so an in-game persisted language (Russian
+ * device-proven) is not disturbed. Files must be in the user's copy. */
+static const char *steam_lang(void)
+{
+    static const char *const langs[] = { "english","french","italian","german",
+        "spanish","koreana","polish","brazilian","russian","schinese",
+        "tchinese","arabic", NULL };
+    const char *e = getenv("SOTTR_STEAM_LANG"); const char *out = NULL;
+    if (e) for (int i=0;langs[i];i++) if (!strcmp(e,langs[i])) out=langs[i];
+    static int logged;
+    if (!__atomic_exchange_n(&logged,1,__ATOMIC_RELAXED))
+        w64_log_error("[steam] language=%s (SOTTR_STEAM_LANG=%s)", out?out:"english(old)", e?e:"<unset>");
+    return out; /* NULL = old */
+}
+static const char *steam_lang_or_old(void){ const char *l=steam_lang(); return l?l:"english"; }
+
 static void method(CPU *c)
 {
     const char *n = w64_current_hostfn();
@@ -582,17 +600,17 @@ static void method(CPU *c)
             if (A(5)) wr8(A(5), 0);
             r = (A(2) && apicall_fill_result(A(1), AP(2), AU(3))) ? 1 : 0;
         }
-        else if (k == 21) r = (uintptr_t)"english";
+        else if (k == 21) r = (uintptr_t)steam_lang_or_old();
         /* SOTTR (SteamUtils009) calls slot 23 (vtable+0xb8) for
          * GetSteamUILanguage and strcmp()s the result against its language
          * table without a NULL check; returning 0 crashed boot after
          * swapchain creation (guest 0x1401d6286). */
-        else if (k == 23) r = (uintptr_t)"english";
+        else if (k == 23) r = (uintptr_t)steam_lang_or_old(); /* GetSteamUILanguage */
     } else if (!strncmp(ifn, "STEAMAPPS_INTERFACE_VERSION", 27) || !strncmp(ifn, "SteamApps", 9)) {
         if (k == 0 || k == 6) r = 1;                          /* BIsSubscribed, BIsSubscribedApp */
         else if (k == 7 || k == 10 || k == 11) r = 0;         /* BIsDlcInstalled / GetDLCCount / BGetDLCDataByIndex: consistently no DLC */
-        else if (k == 4) r = (uintptr_t)"english";
-        else if (k == 5) r = (uintptr_t)"english";
+        else if (k == 4) r = (uintptr_t)steam_lang_or_old(); /* GetCurrentGameLanguage */
+        else if (k == 5) r = (uintptr_t)(steam_lang() ? "english,french,italian,german,spanish,koreana,polish,brazilian,russian,schinese,tchinese,arabic" : "english");
         else if (k == 15) r = 0;
         else if (k == 19) r = 1;
         else if (k == 20) sret = 1;

@@ -131,17 +131,27 @@ void w64_rumble_set(int source, uint16_t left, uint16_t right)
                       name, left, right, w64_rumble_amplitude(left, right));
 }
 
-int w64_rumble_current_amplitude(void)
+static void rumble_combined(uint16_t *left, uint16_t *right)
 {
-    uint16_t left = 0, right = 0;
+    *left = *right = 0;
     for (int i = 0; i < 2; i++) {
-        /* XInputEnable(FALSE): XInput motors registered but not sent. */
         if (i == W64_RUMBLE_XINPUT &&
             !__atomic_load_n(&g_xinput_enabled, __ATOMIC_RELAXED)) continue;
         uint32_t m = __atomic_load_n(&g_rumble_motors[i], __ATOMIC_RELAXED);
-        if ((uint16_t)(m >> 16) > left) left = (uint16_t)(m >> 16);
-        if ((uint16_t)m > right) right = (uint16_t)m;
+        if ((uint16_t)(m >> 16) > *left) *left = (uint16_t)(m >> 16);
+        if ((uint16_t)m > *right) *right = (uint16_t)m;
     }
+}
+/* Physical-pad motors (ROTTR): same heavy-only gate, game's own speeds. */
+void w64_rumble_current_motors(uint16_t *left, uint16_t *right)
+{
+    rumble_combined(left, right);
+    if (!w64_rumble_heavy_amplitude(w64_rumble_amplitude(*left, *right)))
+        *left = *right = 0;
+}
+int w64_rumble_current_amplitude(void)
+{
+    uint16_t left, right; rumble_combined(&left, &right);
     int raw = w64_rumble_amplitude(left, right);
     int out = w64_rumble_heavy_amplitude(raw);
     /* sottr-rumble-v1 tuning counters (poll thread only, 25 ms):
@@ -177,7 +187,13 @@ int w64_rumble_current_amplitude(void)
 JNIEXPORT jint JNICALL Java_com_sottr_android_SottrActivity_nativeRumbleAmplitude(JNIEnv *env, jclass cls)
 {
     (void)env; (void)cls;
-    return w64_rumble_current_amplitude();
+    int amp = w64_rumble_current_amplitude(); /* counters either way */
+    /* android_main (weak): drive a real hardware pad, return 1 if one is
+     * present so the phone stays silent (ROTTR). Absent hook = phone. */
+    extern __attribute__((weak)) int w64_hw_pad_rumble(uint16_t, uint16_t);
+    if (w64_hw_pad_rumble) { uint16_t l,r; w64_rumble_current_motors(&l,&r);
+        if (w64_hw_pad_rumble(l,r)) return 0; }
+    return amp;
 }
 
 /* Init marker into runtime.log (the log the user returns), not just

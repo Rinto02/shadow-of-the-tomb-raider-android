@@ -20,58 +20,67 @@ extern void w64_reg_default(const char *key, const char *name, uint32_t type,
 extern void w64_reg_force(const char *key, const char *name, uint32_t type,
                           const void *data, uint32_t size);
 
-/* Graphics compression switches (Graphics & Controls, each on/off singly).
- * The game stores graphics settings as DWORDs under
- * HKCU\Software\Eidos Montreal\Shadow of the Tomb Raider\Graphics
- * (value names verified against a real PC registry dump; enum order is the
- * in-game option order, lowest first). Each switch forces its value at
- * launch: ON = compressed/cheap value, OFF = normal value, so toggling a
- * switch off deterministically restores quality. Unset env = ON (launcher
- * always sends explicit 1/0). Called from SDL_main after Java setenv and
- * after w64_userdir is known, before the guest reads the registry.
- * No frame generation / FSR upscaling switch: this DX11 build has neither
- * (DLSS/XeSS are DX12-only stubs here); FidelityFX CAS sharpening is the
- * supported companion to Resolution Scale. MSAA is already disabled in
- * dxvk.conf (d3d11.disableMsaa). */
-static int gfx_on(const char *name)
-{
-    const char *e = getenv(name);
-    return !(e && e[0] == '0');
-}
+/* gfx-real-v1: launcher preset -> the game's REAL registry
+ * HKCU\Software\Eidos Montreal\Shadow of the Tomb Raider\Graphics.
+ * Names (incl. FullscreenWidth/Height, DOFQuality, MotionBlur, AA,
+ * EnableDX12, ResolutionModifier) verified in a real PC registry dump;
+ * no FilmGrain/VignetteBlur name exists there, so none is guessed.
+ * Enums lowest-first per menu lists + prior code: Texture Low0/Normal1/
+ * High2/Ultra3, Filtering Trilinear0/2x1/4x2/8x3/16x4, Shadow Off0/Low1/
+ * Normal2/High3/Ultra4, LOD Lowest0/Low1/Normal2/High3/Ultra4, AO Off0/
+ * BTAO1 (HBAO+ not used: inferred index + phone cost), Contact Off0/
+ * Normal1 (High not used), AA Off0/SMAA1/TAA2 (MSAA modes never offered,
+ * d3d11.disableMsaa), DOF/MotionBlur 0/1 only. Top indices above the
+ * old code's values are menu-range inference, device log is the proof.
+ * Order: preset first, compression overrides after (1=cheap, CAS 1=on;
+ * 0/unset=no override), then AA/MotionBlur/DOF rows. Every launch,
+ * deterministic like the old switches. */
+static int gfx_on(const char *name) { const char *e=getenv(name); return e && !strcmp(e,"1"); }
 void sottr_apply_gfx_switches(void)
 {
     const char *k = "hkcu\\software\\eidos montreal\\shadow of the tomb raider\\graphics";
-    const char *se = getenv("W64_GFX_SCALE");
-    int scale = se ? atoi(se) : 100;
-    if (scale != 50 && scale != 75) scale = 100;
-    struct { const char *env, *name; uint32_t on, off; } sw[] = {
-        { NULL,                  "ResolutionModifier",        (uint32_t)scale * 10u, 1000 },
-        { "W64_GFX_TEX_LOW",     "TextureQuality",            0, 1 }, /* Low / Normal */
-        { "W64_GFX_ANISO_TRI",   "TextureFiltering",          0, 2 }, /* Trilinear / 4x AF */
-        { "W64_GFX_SHADOW_LOW",  "ShadowQuality",             1, 2 }, /* Low / Normal */
-        { "W64_GFX_CONTACT_OFF", "ScreenSpaceContactShadows", 0, 1 },
-        { "W64_GFX_AO_OFF",      "AmbientOcclusionQuality",   0, 1 }, /* Off / BTAO */
-        { "W64_GFX_AA_SMAA",     "AA",                        1, 2 }, /* SMAA / TAA (no MSAA) */
-        { "W64_GFX_CAS",         "CAS",                       1, 0 }, /* FidelityFX CAS sharpen */
-        { "W64_GFX_VOL_OFF",     "VolumetricLighting",        0, 1 },
-        { "W64_GFX_TESS_OFF",    "Tessellation",              0, 1 },
-        { "W64_GFX_SSR_OFF",     "ScreenSpaceReflections",    0, 1 },
-        { "W64_GFX_LOD_LOW",     "LevelOfDetail",             1, 2 }, /* Low / Normal */
+    const char *preset = getenv("W64_GFX_PRESET");
+    if (!preset || (strcmp(preset,"low") && strcmp(preset,"high"))) preset = "balanced";
+    int col = !strcmp(preset,"low") ? 0 : !strcmp(preset,"high") ? 2 : 1;
+    /*                                     low balanced high  (phone: Balanced not crippled,
+     * High = High textures not Ultra VRAM, BTAO kept) */
+    struct { const char *n; uint32_t v[3]; const char *env; uint32_t cheap; } t[] = {
+        { "TextureQuality",           {0,1,2}, "W64_GFX_TEX_LOW", 0 },
+        { "TextureFiltering",         {0,3,4}, "W64_GFX_ANISO_TRI", 0 },
+        { "ShadowQuality",            {1,2,3}, "W64_GFX_SHADOW_LOW", 1 },
+        { "ScreenSpaceContactShadows",{0,1,1}, "W64_GFX_CONTACT_OFF", 0 },
+        { "AmbientOcclusionQuality",  {0,1,1}, "W64_GFX_AO_OFF", 0 },
+        { "CAS",                      {0,0,0}, "W64_GFX_CAS", 1 },
+        { "VolumetricLighting",       {0,1,1}, "W64_GFX_VOL_OFF", 0 },
+        { "Tessellation",             {0,1,1}, "W64_GFX_TESS_OFF", 0 },
+        { "ScreenSpaceReflections",   {0,1,1}, "W64_GFX_SSR_OFF", 0 },
+        { "LevelOfDetail",            {1,2,3}, "W64_GFX_LOD_LOW", 1 },
     };
-    for (size_t i = 0; i < sizeof sw / sizeof sw[0]; i++) {
-        uint32_t v = (!sw[i].env || gfx_on(sw[i].env)) ? sw[i].on : sw[i].off;
-        w64_reg_force(k, sw[i].name, 4 /* REG_DWORD */, &v, 4);
+    uint32_t out[10];
+    for (size_t i=0;i<10;i++) {
+        out[i]=t[i].v[col];
+        if (gfx_on(t[i].env)) out[i]=t[i].cheap;
+        w64_reg_force(k,t[i].n,4,&out[i],4);
     }
-    /* Loud (w64_log_error): logger-off release dropped the w64_log line, so
-     * the 2026-12-13 log could not prove the switches were applied at all.
-     * One line per launch is not a perf cost. */
-    w64_log_error("[gfx] compression switches applied (scale=%d%% tex_low=%d shadow_low=%d contact_off=%d ao_off=%d aa_smaa=%d aniso_tri=%d cas=%d vol_off=%d tess_off=%d ssr_off=%d lod_low=%d)",
-            scale, gfx_on("W64_GFX_TEX_LOW"), gfx_on("W64_GFX_SHADOW_LOW"),
-            gfx_on("W64_GFX_CONTACT_OFF"), gfx_on("W64_GFX_AO_OFF"),
-            gfx_on("W64_GFX_AA_SMAA"), gfx_on("W64_GFX_ANISO_TRI"),
-            gfx_on("W64_GFX_CAS"), gfx_on("W64_GFX_VOL_OFF"),
-            gfx_on("W64_GFX_TESS_OFF"), gfx_on("W64_GFX_SSR_OFF"),
-            gfx_on("W64_GFX_LOD_LOW"));
+    const char *aa=getenv("W64_AA_MODE");
+    if (!aa || (strcmp(aa,"off") && strcmp(aa,"smaa"))) aa="taa";
+    uint32_t aav=!strcmp(aa,"off")?0:!strcmp(aa,"smaa")?1:2;
+    w64_reg_force(k,"AA",4,&aav,4);
+    const char *mbe=getenv("W64_MOTION_BLUR"), *dofe=getenv("W64_DOF");
+    int mb=mbe?(!strcmp(mbe,"1")?1:0):-1, dof=dofe?(!strcmp(dofe,"1")?1:0):-1;
+    if (mb>=0) { uint32_t v=(uint32_t)mb; w64_reg_force(k,"MotionBlur",4,&v,4); }
+    if (dof>=0) { uint32_t v=(uint32_t)dof; w64_reg_force(k,"DOFQuality",4,&v,4); }
+    const char *se=getenv("W64_GFX_SCALE"); int scale=se?atoi(se):100;
+    if (scale!=50 && scale!=75) scale=100;
+    uint32_t mod=(uint32_t)scale*10u, zero=0;
+    w64_reg_force(k,"ResolutionModifier",4,&mod,4);
+    w64_reg_force(k,"EnableDX12",4,&zero,4); /* proven Graphics name; DX11 only */
+    int sw=0,sh=0; const char *rs=getenv("W64_RENDER_SIZE");
+    if (!rs || sscanf(rs,"%dx%d",&sw,&sh)!=2 || sw<320 || sh<240 || sw>4096 || sh>4096) sw=sh=0;
+    if (sw) { uint32_t w=(uint32_t)sw,h=(uint32_t)sh;
+        w64_reg_force(k,"FullscreenWidth",4,&w,4); w64_reg_force(k,"FullscreenHeight",4,&h,4); }
+    w64_log_error("[gfx] gfx-real-v1 preset=%s render=%dx%d scale=%d%% resmod=%u tex=%u filt=%u shadow=%u contact=%u ao=%u cas=%u vol=%u tess=%u ssr=%u lod=%u aa=%s/%u motionblur=%d dof=%d dx12=0",
+        preset,sw,sh,scale,mod,out[0],out[1],out[2],out[3],out[4],out[5],out[6],out[7],out[8],out[9],aa,aav,mb,dof);
 }
 
 static void ret_zero_(CPU *c) { RET(0); }
