@@ -936,8 +936,20 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
                 "d3d11.invariantPosition = False\n"
                 "dxgi.maxFrameLatency = %d\n",
                 (fcap0 <= 30 && perf_on("W64_PERF_LATENCY")) ? 1 : 2); /* latency switch: 1 at 30 = tighter pacing */
-            if (!perf_on("W64_PERF_ASYNC"))
-                fprintf(cf, "dxvk.numCompilerThreads = 1\n");
+            /* issue4-defaults-ab-v1: the #4 patch capped async compiler
+             * threads at 3 (was 2 on main/v1.1). On DXVK 2.7.1 async-on
+             * deliberately writes NO cap (proof-v2 above: capping cold
+             * compilation slowed/blacked first boot), so the cap is NOT
+             * rebased as a default. W64_DXVK_COMPILER_THREADS=1..8 (via
+             * debug.sottrrecomp.env) forces a value for A/B only. */
+            {
+                const char *ct = getenv("W64_DXVK_COMPILER_THREADS");
+                int ctn = ct ? atoi(ct) : 0;
+                if (ctn >= 1 && ctn <= 8)
+                    fprintf(cf, "dxvk.numCompilerThreads = %d\n", ctn);
+                else if (!perf_on("W64_PERF_ASYNC"))
+                    fprintf(cf, "dxvk.numCompilerThreads = 1\n");
+            }
             if (is_panvk) {
                 fprintf(cf, "dxgi.maxDeviceMemory = 1536\n");
             } else if (low_ram0) {
@@ -958,7 +970,7 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     w64_log_error("[dxvk] dxvk-only-v2 proof-v2 switches async=partial (W64_PERF_ASYNC=%d -> compiler-threads=%s; no DXVK_ASYNC in 2.7.1, upstream compiler workers always run) "
                   "cache=partial (W64_PERF_CACHE=%d -> Mesa cache size only; no DXVK shader/state cache, no VkPipelineCache in 2.7.1, namespace=%s) "
                   "%s %s relaxed-barriers=upstream-default dropped-dead=dxvk.enableStateCache,dxvk.maxChunkSize config=%s",
-                  perf_on("W64_PERF_ASYNC"), perf_on("W64_PERF_ASYNC") ? "upstream-default" : "1",
+                  perf_on("W64_PERF_ASYNC"), getenv("W64_DXVK_COMPILER_THREADS") ? getenv("W64_DXVK_COMPILER_THREADS") : (perf_on("W64_PERF_ASYNC") ? "upstream-default" : "1"),
                   perf_on("W64_PERF_CACHE"), dxvk_ns,
                   sottr_conf_written ? "float-controls=off-sottr-profile" : "float-controls=unknown-not-written",
                   sottr_conf_written ? "invariant-position=off-sottr-profile" : "invariant-position=unknown-not-written",
@@ -973,10 +985,10 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     if (rs) sscanf(rs, "%dx%d", &g_sw, &g_sh);
     if (g_sw < g_sh) { int t = g_sw; g_sw = g_sh; g_sh = t; }
     const char *fps_env = getenv("W64_FPS_CAP");
-    int fps_cap = fps_env ? atoi(fps_env) : 60;
-    if (fps_cap != 30 && fps_cap != 60 && fps_cap != 90 && fps_cap != 120) fps_cap = 60;
+    int fps_cap = fps_env ? atoi(fps_env) : 30;
+    if (fps_cap != 30 && fps_cap != 60 && fps_cap != 90 && fps_cap != 120) fps_cap = 30;
     const char *preset = getenv("W64_GFX_PRESET");
-    if (!preset || !*preset) preset = "balanced";
+    if (!preset || !*preset) preset = "low"; /* issue4-defaults-ab-v1 fallback; Java always sets it */
     w64_user32_set_screen(g_sw, g_sh);
     hp_wsi_set_screen((uint32_t)g_sw, (uint32_t)g_sh);
     char scr[32];
