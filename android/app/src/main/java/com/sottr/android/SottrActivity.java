@@ -747,10 +747,10 @@ public class SottrActivity extends SDLActivity {
         nativeSetenv("W64_SAVEDIR", saveDir);
 
         /* Graphics preset & FPS cap */
-        String preset = (in != null && in.hasExtra("gfx_preset")) ? in.getStringExtra("gfx_preset") : prefs.getString(Launcher.PREF_PRESET, "balanced");
-        if (!"low".equals(preset) && !"high".equals(preset)) preset = "balanced";
-        int fpsCap = (in != null && in.hasExtra("fps_cap")) ? in.getIntExtra("fps_cap", 60) : Launcher.fpsCap(prefs);
-        if (fpsCap != 30 && fpsCap != 60 && fpsCap != 90 && fpsCap != 120) fpsCap = 60;
+        String preset = (in != null && in.hasExtra("gfx_preset")) ? in.getStringExtra("gfx_preset") : prefs.getString(Launcher.PREF_PRESET, "low");
+        if (!"low".equals(preset) && !"high".equals(preset) && !"balanced".equals(preset)) preset = "low"; // saved balanced kept
+        int fpsCap = (in != null && in.hasExtra("fps_cap")) ? in.getIntExtra("fps_cap", 30) : Launcher.fpsCap(prefs);
+        if (fpsCap != 30 && fpsCap != 60 && fpsCap != 90 && fpsCap != 120) fpsCap = 30;
         nativeSetenv("W64_GFX_PRESET", preset);
         nativeSetenv("W64_FPS_CAP", String.valueOf(fpsCap));
         /* gfx-real-v1/winfg-v1/upscale-v1: always explicit on or off, so
@@ -794,8 +794,8 @@ public class SottrActivity extends SDLActivity {
         /* Graphics compression switches: each its own env, native forces the
          * matching game registry value at launch (see sottr_apply_gfx_switches). */
         nativeSetenv("W64_GFX_SCALE", String.valueOf(
-                (in != null && in.hasExtra("gfx_scale")) ? in.getIntExtra("gfx_scale", 100)
-                        : prefs.getInt(Launcher.PREF_GFX_SCALE, 100)));
+                (in != null && in.hasExtra("gfx_scale")) ? in.getIntExtra("gfx_scale", 75)
+                        : prefs.getInt(Launcher.PREF_GFX_SCALE, 75)));
         String[][] gfxSwitches = {
             {"gfx_tex_low", Launcher.PREF_GFX_TEX_LOW, "W64_GFX_TEX_LOW"},
             {"gfx_shadow_low", Launcher.PREF_GFX_SHADOW_LOW, "W64_GFX_SHADOW_LOW"},
@@ -867,7 +867,7 @@ public class SottrActivity extends SDLActivity {
          * size keeps the old native path (no fixed surface/render env).
          * Upscaling: only the surface is panel-sized, and only when the
          * render is smaller; game/DXGI/registry stay internal. */
-        String resMode = (in != null && in.hasExtra("res_mode")) ? in.getStringExtra("res_mode") : prefs.getString(Launcher.PREF_RES, "720");
+        String resMode = (in != null && in.hasExtra("res_mode")) ? in.getStringExtra("res_mode") : prefs.getString(Launcher.PREF_RES, "540");
         int[] panel = Launcher.panelSize(this);
         int[] rs = RenderRes.renderSize(resMode, panel[0], panel[1]);
         boolean smaller = rs[0] < panel[0] || rs[1] < panel[1];

@@ -100,8 +100,10 @@ public class Launcher extends Activity {
         return "game";
     }
     static int fpsCap(SharedPreferences p) {
-        int f = p.getInt(PREF_FPS, 60);
-        return f == 30 || f == 90 || f == 120 ? f : 60;
+        /* issue4-defaults-ab-v1: fresh-install default 30 (stable pacing,
+         * GPU-bound); saved 60/90/120 prefs are kept. */
+        int f = p.getInt(PREF_FPS, 30);
+        return f == 60 || f == 90 || f == 120 ? f : 30;
     }
     /** Real landscape panel pixels {w, h}, shared by label and game. */
     static int[] panelSize(Activity a) {
@@ -417,14 +419,17 @@ public class Launcher extends Activity {
         return mi.totalMem > 0L && mi.totalMem <= (9L << 30);
     }
 
-    private String defaultPreset() { return "balanced"; }
-    private int defaultFps() { return 60; }
-    /* Public first-launch defaults: real Balanced, 720 mode (1280 wide,
-     * never native; 960 wide on low-RAM), TAA, 60 cap, Win-FG/upscale
-     * OFF (untested presenter paths must not break a first launch),
-     * HUD on, driver Auto. Fixes the inverted old default (low-RAM big
-     * panels got 1920 wide). Saved prefs are unaffected. */
-    private String defaultRes() { return isLowRamDevice() ? "540" : "720"; }
+    /* issue4-defaults-ab-v1 (reporter A/B, issue #4): lower first-launch
+     * defaults -- Low preset, 540 mode (960 wide) on EVERY device, 75%
+     * resolution scale, 30 FPS cap. The inverted low-RAM default from
+     * main/v1.1 (<=9 GB got 720-1080p, stronger phones 540p) was already
+     * fixed on modern-dxvk (low-RAM 540 / others 720); this lowers the
+     * non-low-RAM side too. Win-FG/upscale stay OFF, HUD on, driver
+     * Auto. Saved prefs are unaffected: existing installs keep their
+     * settings, so the A/B sets both profiles manually. */
+    private String defaultPreset() { return "low"; }
+    private int defaultFps() { return 30; }
+    private String defaultRes() { return "540"; }
     private String currentResMode(SharedPreferences p) {
         int[] panel = panelSize(this);
         return RenderRes.effectiveMode(p.getString(PREF_RES, defaultRes()), panel[0], panel[1]);
@@ -517,7 +522,7 @@ public class Launcher extends Activity {
         perfAffinityBtn.setRow(getString(R.string.label_perf_affinity), onOff(perfPref(p, PREF_PERF_AFFINITY)), null);
         perfLatencyBtn.setRow(getString(R.string.label_perf_latency), onOff(perfPref(p, PREF_PERF_LATENCY)), null);
         perfCacheBtn.setRow(getString(R.string.label_perf_cache), onOff(perfPref(p, PREF_PERF_CACHE)), null);
-        gfxScaleBtn.setRow(getString(R.string.label_resolution_scale), p.getInt(PREF_GFX_SCALE, 100) + "%", null);
+        gfxScaleBtn.setRow(getString(R.string.label_resolution_scale), p.getInt(PREF_GFX_SCALE, 75) + "%", null);
         gfxTexBtn.setRow(getString(R.string.label_gfx_tex), onOff(gfxPref(p, PREF_GFX_TEX_LOW)), null);
         gfxShadowBtn.setRow(getString(R.string.label_gfx_shadow), onOff(gfxPref(p, PREF_GFX_SHADOW_LOW)), null);
         gfxContactBtn.setRow(getString(R.string.label_gfx_contact), onOff(gfxPref(p, PREF_GFX_CONTACT_OFF)), null);
@@ -646,7 +651,7 @@ public class Launcher extends Activity {
           .append(" winfg-v1=").append(p.getBoolean(PREF_WINFG, false) ? "x2" : "off")
           .append(" upscale-v1=").append(upscaleMode(p))
           .append(" sharpen=").append(sharpenMode(p))
-          .append(" scale=").append(p.getInt(PREF_GFX_SCALE, 100))
+          .append(" scale=").append(p.getInt(PREF_GFX_SCALE, 75))
           .append(" gfx-overrides=").append(gfxOverrideSummary(p))
           .append(" perf=async:").append(perfPref(p, PREF_PERF_ASYNC) ? 1 : 0)
           .append(",affinity:").append(perfPref(p, PREF_PERF_AFFINITY) ? 1 : 0)
@@ -657,7 +662,7 @@ public class Launcher extends Activity {
           .append(" hud=").append(p.getBoolean(PREF_HUD, true) ? 1 : 0)
           .append(" touch_layout=").append(touchLayout(p))
           .append(" pad_popup=").append(p.getBoolean(PREF_PAD_POPUP, true))
-          .append(" hud-honest-v1=measured-presents\n");
+          .append(" hud-honest-v1=measured-presents defaults-ab-v1=low/540/75/30\n");
         VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, p);
         // dxvk-only-v2: one backend for every driver, so the selected
         // line is unconditional. What actually loaded last launch
@@ -1533,7 +1538,7 @@ public class Launcher extends Activity {
         java.util.function.IntConsumer adjustScale = dir -> {
             SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
             int[] vals = {50, 75, 100};
-            p.edit().putInt(PREF_GFX_SCALE, cycleValue(vals, p.getInt(PREF_GFX_SCALE, 100), dir)).apply();
+            p.edit().putInt(PREF_GFX_SCALE, cycleValue(vals, p.getInt(PREF_GFX_SCALE, 75), dir)).apply();
             updateSettingButtons();
         };
         gfxScaleBtn = settingButton(v -> adjustScale.accept(1), adjustScale);
@@ -1986,7 +1991,7 @@ public class Launcher extends Activity {
         i.putExtra("perf_affinity", perfPref(p, PREF_PERF_AFFINITY));
         i.putExtra("perf_latency", perfPref(p, PREF_PERF_LATENCY));
         i.putExtra("perf_cache", perfPref(p, PREF_PERF_CACHE));
-        i.putExtra("gfx_scale", p.getInt(PREF_GFX_SCALE, 100));
+        i.putExtra("gfx_scale", p.getInt(PREF_GFX_SCALE, 75));
         i.putExtra("gfx_tex_low", gfxPref(p, PREF_GFX_TEX_LOW));
         i.putExtra("gfx_shadow_low", gfxPref(p, PREF_GFX_SHADOW_LOW));
         i.putExtra("gfx_contact_off", gfxPref(p, PREF_GFX_CONTACT_OFF));
