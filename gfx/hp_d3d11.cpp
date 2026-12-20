@@ -19,6 +19,7 @@
 #include <mutex>
 #include <unordered_map>
 #include <vector>
+#include "../runtime/src/perf_profile.h"
 
 extern "C" {
 extern char w64_userdir[1024];
@@ -37,7 +38,7 @@ extern "C" HRESULT WINAPI D3D11CreateDevice(IDXGIAdapter*, D3D_DRIVER_TYPE, HMOD
 extern "C" HRESULT WINAPI CreateDXGIFactory1(REFIID, void**);
 
 namespace {
-enum { NK_GENERIC = 1, NK_CLEAR_DSV, NK_SET_MINLOD, NK_GET_MINLOD, NK_PRESENT, NK_PRESENT1, NK_CREATE_SC, NK_CREATE_SC_HWND, NK_RESIZE_BUFFERS, NK_REG4, NK_REG8, NK_DESC_FIRST = 16, NK_ENUM_ADAPTER = 30, NK_ENUM_OUTPUT = 31,
+enum { NK_GENERIC = 1, NK_CLEAR_DSV, NK_SET_MINLOD, NK_GET_MINLOD, NK_PRESENT, NK_PRESENT1, NK_CREATE_SC, NK_CREATE_SC_HWND, NK_RESIZE_BUFFERS, NK_REG4, NK_REG8, NK_DRAW4, NK_DRAW8, NK_DISPATCH4, NK_FLUSH4, NK_DESC_FIRST = 16, NK_ENUM_ADAPTER = 30, NK_ENUM_OUTPUT = 31,
        NK_TR_MAP = 40, NK_TR_UPD, NK_TR_UPD1, NK_TR_DI, NK_TR_D, NK_TR_DII, NK_TR_DIN, NK_TEX2D, NK_TEX1D, NK_TEX3D, NK_BUF };
 enum { D_ADAPTER, D_ADAPTER1, D_ADAPTER2, D_ADAPTER3, D_OUTPUT, D_OUTPUT1 };
 
@@ -483,8 +484,8 @@ extern "C" int hp_native_classify(void* self, uint64_t fn) {
         { vidx(&ID3D11DeviceContext::PSSetShader), NK_REG4 },
         { vidx(&ID3D11DeviceContext::PSSetSamplers), NK_REG4 },
         { vidx(&ID3D11DeviceContext::VSSetShader), NK_REG4 },
-        { vidx(&ID3D11DeviceContext::DrawIndexed), NK_REG4 },
-        { vidx(&ID3D11DeviceContext::Draw), NK_REG4 },
+        { vidx(&ID3D11DeviceContext::DrawIndexed), NK_DRAW4 },
+        { vidx(&ID3D11DeviceContext::Draw), NK_DRAW4 },
         { vidx(&ID3D11DeviceContext::Unmap), NK_REG4 },
         { vidx(&ID3D11DeviceContext::PSSetConstantBuffers), NK_REG4 },
         { vidx(&ID3D11DeviceContext::IASetInputLayout), NK_REG4 },
@@ -502,8 +503,8 @@ extern "C" int hp_native_classify(void* self, uint64_t fn) {
         { vidx(&ID3D11DeviceContext::RSSetScissorRects), NK_REG4 },
         { vidx(&ID3D11DeviceContext::ClearRenderTargetView), NK_REG4 },
         { vidx(&ID3D11DeviceContext::CopyResource), NK_REG4 },
-        { vidx(&ID3D11DeviceContext::Dispatch), NK_REG4 },
-        { vidx(&ID3D11DeviceContext::Flush), NK_REG4 },
+        { vidx(&ID3D11DeviceContext::Dispatch), NK_DISPATCH4 },
+        { vidx(&ID3D11DeviceContext::Flush), NK_FLUSH4 },
         { vidx(&ID3D11DeviceContext::CSSetShader), NK_REG4 },
         { vidx(&ID3D11DeviceContext::CSSetShaderResources), NK_REG4 },
         { vidx(&ID3D11DeviceContext::CSSetConstantBuffers), NK_REG4 },
@@ -518,9 +519,9 @@ extern "C" int hp_native_classify(void* self, uint64_t fn) {
         { vidx(&ID3D11DeviceContext::DSSetShaderResources), NK_REG4 },
         { vidx(&ID3D11DeviceContext::DSSetSamplers), NK_REG4 },
         { vidx(&ID3D11DeviceContext::DSSetConstantBuffers), NK_REG4 },
-        { vidx(&ID3D11DeviceContext::DrawIndexedInstancedIndirect), NK_REG4 },
-        { vidx(&ID3D11DeviceContext::DrawInstancedIndirect), NK_REG4 },
-        { vidx(&ID3D11DeviceContext::DispatchIndirect), NK_REG4 },
+        { vidx(&ID3D11DeviceContext::DrawIndexedInstancedIndirect), NK_DRAW4 },
+        { vidx(&ID3D11DeviceContext::DrawInstancedIndirect), NK_DRAW4 },
+        { vidx(&ID3D11DeviceContext::DispatchIndirect), NK_DISPATCH4 },
         { vidx(&ID3D11DeviceContext::FinishCommandList), NK_REG4 },
         { vidx(&ID3D11DeviceContext::ExecuteCommandList), NK_REG4 },
         { vidx(&ID3D11DeviceContext1::DiscardView), NK_REG4 },
@@ -536,8 +537,8 @@ extern "C" int hp_native_classify(void* self, uint64_t fn) {
         { vidx(&ID3D11DeviceContext::CopyStructureCount), NK_REG4 },
         { vidx(&ID3D11DeviceContext::Map), NK_REG8 },
         { vidx(&ID3D11DeviceContext::IASetVertexBuffers), NK_REG8 },
-        { vidx(&ID3D11DeviceContext::DrawIndexedInstanced), NK_REG8 },
-        { vidx(&ID3D11DeviceContext::DrawInstanced), NK_REG8 },
+        { vidx(&ID3D11DeviceContext::DrawIndexedInstanced), NK_DRAW8 },
+        { vidx(&ID3D11DeviceContext::DrawInstanced), NK_DRAW8 },
         { vidx(&ID3D11DeviceContext::UpdateSubresource), NK_REG8 },
         { vidx(&ID3D11DeviceContext1::UpdateSubresource1), NK_REG8 },
         { vidx(&ID3D11DeviceContext1::VSSetConstantBuffers1), NK_REG8 },
@@ -813,6 +814,7 @@ extern "C" int32_t hp_native_present(int kind, void* self, uint64_t fn, uint32_t
     if (sync_ovr >= 0) sync = (uint32_t)sync_ovr;
     int st = stutter_on();
     uint64_t pt0 = st ? mono_us() : 0;
+    uint64_t perf_present_t0 = w64_perf_enabled() ? mono_ns() : 0;
     hp_wsi_present_begin();
     HRESULT hr;
     if (kind == NK_PRESENT1)
@@ -820,7 +822,13 @@ extern "C" int32_t hp_native_present(int kind, void* self, uint64_t fn, uint32_t
     else
         hr = reinterpret_cast<HRESULT (*)(void*, UINT, UINT)>(fn)(self, sync, flags);
     hp_wsi_present_end();
-    if (!(flags & DXGI_PRESENT_TEST)) pace_frame_if_capped();
+    if (perf_present_t0 && !(flags & DXGI_PRESENT_TEST))
+        w64_perf_add(W64_PERF_PRESENT, mono_ns() - perf_present_t0);
+    if (!(flags & DXGI_PRESENT_TEST)) {
+        uint64_t perf_pacer_t0 = w64_perf_enabled() ? mono_ns() : 0;
+        pace_frame_if_capped();
+        if (perf_pacer_t0) w64_perf_add(W64_PERF_PACER, mono_ns() - perf_pacer_t0);
+    }
     { /* Persist Vulkan pipeline cache periodically so a kill/crash doesn't lose
        * compiled pipelines (next launch recompiles = stutter). W64_PERF_CACHE only
        * (unset inherits legacy W64_PERF_TWEAKS). */
@@ -853,6 +861,9 @@ extern "C" int32_t hp_native_present(int kind, void* self, uint64_t fn, uint32_t
             g_hud_interval_us.store(ema, std::memory_order_relaxed);
         }
         g_hud_frames.fetch_add(1, std::memory_order_relaxed);
+        w64_perf_frame(now_ns);
+    } else if (hr != S_OK && !(flags & DXGI_PRESENT_TEST)) {
+        w64_perf_bad_present();
     }
     if (st && !(flags & DXGI_PRESENT_TEST)) {
         static uint64_t prev_t = 0;

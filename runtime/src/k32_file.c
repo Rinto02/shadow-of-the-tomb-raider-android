@@ -9,6 +9,7 @@
  */
 #define _GNU_SOURCE
 #include "w64.h"
+#include "perf_profile.h"
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
@@ -356,12 +357,14 @@ static void ReadFile_(CPU *c)
     if (!o) { w64_set_last_error(ERROR_INVALID_HANDLE); RET(0); }
     uint64_t ov = A(4);
     ssize_t n;
+    uint64_t perf_t0 = w64_perf_enabled() ? w64_perf_now_ns() : 0;
     if (ov) {
         off_t off = (off_t)(rd32(ov + 16) | ((uint64_t)rd32(ov + 20) << 32));
         n = pread(o->fd, AP(1), AU(2), off);
     } else {
         n = read(o->fd, AP(1), AU(2));
     }
+    if (perf_t0) w64_perf_add(W64_PERF_FILE_IO, w64_perf_now_ns() - perf_t0);
     ov_complete(A(0), ov, n);
     { static int io_logged;   /* capped: short/EOF reads around boot scan */
       if (n < (ssize_t)AU(2) && io_logged < 50) { io_logged++;
@@ -405,6 +408,7 @@ static void WriteFile_(CPU *c)
     logtrap(c, AP(1), AU(2));
     uint64_t ov = A(4);
     ssize_t n;
+    uint64_t perf_t0 = w64_perf_enabled() ? w64_perf_now_ns() : 0;
     if (o->std) {
         if (o->fd == 1 || o->fd == 2) { char b[4096]; size_t k = AU(2) < sizeof b - 1 ? AU(2) : sizeof b - 1; memcpy(b, AP(1), k); b[k] = 0; w64_log("[guest] %s", b); }
         n = AU(2);
@@ -414,6 +418,7 @@ static void WriteFile_(CPU *c)
     } else {
         n = write(o->fd, AP(1), AU(2));
     }
+    if (perf_t0) w64_perf_add(W64_PERF_FILE_IO, w64_perf_now_ns() - perf_t0);
     ov_complete(A(0), ov, n);
     if (n < 0) { w64_set_last_error(errno_to_win(errno)); RET(0); }
     if (A(3)) wr32(A(3), (uint32_t)n);

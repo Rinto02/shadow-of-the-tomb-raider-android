@@ -3,6 +3,7 @@
  */
 #define _GNU_SOURCE
 #include "w64.h"
+#include "perf_profile.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -383,7 +384,7 @@ const char *w64_hostfn_name(uint64_t va)
 
 static __thread uint64_t t_cur_slot;
 /* thread registry for the watchdog (W64_WATCH=<seconds>) */
-typedef struct { CPU *c; uint8_t *teb; volatile int64_t slot; uint64_t tid; volatile int suspend, parked; } treg_t;
+typedef struct { CPU *c; uint8_t *teb; volatile int64_t slot; uint64_t tid; int linux_tid; volatile int suspend, parked; } treg_t;
 static treg_t g_threads[256];
 static int g_nthreads, g_live_threads;
 static __thread treg_t *t_reg;
@@ -543,12 +544,14 @@ void dispatch(CPU *c, uint64_t target)
         if (w64_trace) w64_log("[imp] %s", s->name);
         t_cur_slot = i;
         if (!s->fn) { unimpl_import(c); return; }
+        uint64_t perf_t0 = w64_perf_enabled() ? w64_perf_now_ns() : 0;
         if (t_reg) {
             int64_t sv = t_reg->slot;
             if (t_reg->suspend) w64_park();
             t_reg->slot = (int64_t)i; s->fn(c); t_reg->slot = sv;
             if (t_reg->suspend) w64_park();
         } else s->fn(c);
+        if (perf_t0) w64_perf_add(W64_PERF_HOST_API, w64_perf_now_ns() - perf_t0);
         return;
     }
     /* Fast path for native COM methods (DXVK D3D11/DXGI): host code never overlaps
@@ -683,7 +686,7 @@ void w64_thread_attach(CPU *c)
     t_reg = NULL;
     for (int i = 0; i < g_nthreads && !t_reg; i++) if (!g_threads[i].c) t_reg = &g_threads[i];   /* entry of an exited thread */
     if (!t_reg && g_nthreads < 256) t_reg = &g_threads[g_nthreads++];
-    if (t_reg) { t_reg->c = c; t_reg->teb = teb; t_reg->slot = -1; t_reg->tid = tid; }
+    if (t_reg) { t_reg->c = c; t_reg->teb = teb; t_reg->slot = -1; t_reg->tid = tid; t_reg->linux_tid = (int)gettid(); }
     g_live_threads++;
     pthread_mutex_unlock(&g_slot_mu);
 }
@@ -707,7 +710,7 @@ void w64_thread_detach(void)
     uint8_t *teb = w64_teb;
     if (!c || !teb) return;
     pthread_mutex_lock(&g_slot_mu);
-    if (t_reg) { t_reg->c = NULL; t_reg->teb = NULL; t_reg->slot = -1; t_reg->tid = 0; }
+    if (t_reg) { t_reg->c = NULL; t_reg->teb = NULL; t_reg->slot = -1; t_reg->tid = 0; t_reg->linux_tid = 0; }
     g_live_threads--;
     pthread_mutex_unlock(&g_slot_mu);
     t_reg = NULL;
@@ -942,4 +945,30 @@ int w64_run_entry(void)
     uint64_t r = w64_call(c, w64_entry, 0);
     w64_log("[run] entry returned %#llx", (unsigned long long)r);
     return (int)r;
+}
+
+/* perf-profile-v1 aggregate state only: no guest rip/address leaves core.c. */
+int w64_perf_guest_tids(int *out, int max)
+{
+    int n = 0;
+    pthread_mutex_lock(&g_slot_mu);
+    for (int i = 0; i < g_nthreads && n < max; i++)
+        if (g_threads[i].c && g_threads[i].linux_tid) out[n++] = g_threads[i].linux_tid;
+    pthread_mutex_unlock(&g_slot_mu);
+    return n;
+}
+void w64_perf_sample_state(int present_tid, uint64_t out[7])
+{
+    int seen_present = 0;
+    pthread_mutex_lock(&g_slot_mu);
+    for (int i = 0; i < g_nthreads; i++) {
+        treg_t *t = &g_threads[i];
+        if (!t->c) continue;
+        int64_t sl = t->slot;
+        int kind = sl < 0 ? 0 : (g_slots[sl].name && !strcmp(g_slots[sl].name, "COM method")) ? 2 : 1;
+        out[kind]++;
+        if (t->linux_tid == present_tid) { out[3 + kind]++; seen_present = 1; }
+    }
+    pthread_mutex_unlock(&g_slot_mu);
+    if (!seen_present) out[6]++;
 }

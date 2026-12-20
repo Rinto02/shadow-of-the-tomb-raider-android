@@ -57,6 +57,7 @@
 #include <thread>
 #include <unordered_map>
 #include <vector>
+#include "../../runtime/src/perf_profile.h"
 
 namespace {
 
@@ -1381,8 +1382,10 @@ VkResult present_upscale_only(VkQueue queue, const VkPresentInfoKHR* pi) {
   g.up_slot_idx = (idx + 1) % 3;
   State::UpSlot& s = g.up_slots[idx];
   if (s.pending) {
+    uint64_t perf_fence_t0 = w64_perf_enabled() ? w64_perf_now_ns() : 0;
     VkResult wr = dev_fn<PFN_vkWaitForFences>("vkWaitForFences")(
         g.device, 1, &s.fence, VK_TRUE, 1000000000ull);
+    if (perf_fence_t0) w64_perf_add(W64_PERF_FENCE, w64_perf_now_ns() - perf_fence_t0);
     if (wr != VK_SUCCESS) {
       WLOG("upscale-v1 slot fence wait %d; presenting DXVK frame", int(wr));
       g.up_fallback++;
@@ -1395,9 +1398,11 @@ VkResult present_upscale_only(VkQueue queue, const VkPresentInfoKHR* pi) {
               g.device, s.queries, 0, 2, sizeof ts, ts, sizeof(uint64_t),
               VK_QUERY_RESULT_64_BIT) == VK_SUCCESS && ts[1] > ts[0]) {
         double ms = double(ts[1] - ts[0]) * g.timestamp_period / 1e6;
-        if (ms < 200)
+        if (ms < 200) {
+          w64_perf_add(W64_PERF_PRESENTER_GPU, uint64_t(ms * 1e6));
           g.up_gpu_ms_ema = g.up_gpu_ms_ema < 0 ? ms
                                                 : g.up_gpu_ms_ema * 0.8 + ms * 0.2;
+        }
       }
       s.queries_written = false;
     }
@@ -1610,8 +1615,10 @@ VkResult VKAPI_CALL wrap_QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* 
   // engine scratch is touched again. Bounded; a stuck GPU skips FG for
   // this frame instead of hanging the present.
   if (g.fence_pending) {
+    uint64_t perf_fence_t0 = w64_perf_enabled() ? w64_perf_now_ns() : 0;
     VkResult wr = dev_fn<PFN_vkWaitForFences>("vkWaitForFences")(
         g.device, 1, &g.fence, VK_TRUE, 1000000000ull);
+    if (perf_fence_t0) w64_perf_add(W64_PERF_FENCE, w64_perf_now_ns() - perf_fence_t0);
     if (wr != VK_SUCCESS) {
       g.skipped++;
       g.hist_valid = false;
@@ -1626,7 +1633,7 @@ VkResult VKAPI_CALL wrap_QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* 
               g.device, g.queries, 0, 2, sizeof ts, ts, sizeof(uint64_t),
               VK_QUERY_RESULT_64_BIT) == VK_SUCCESS && ts[1] > ts[0]) {
         double ms = double(ts[1] - ts[0]) * g.timestamp_period / 1e6;
-        if (ms < 200) g.gpu_ms_ema = g.gpu_ms_ema < 0 ? ms : g.gpu_ms_ema * 0.8 + ms * 0.2;
+        if (ms < 200) { w64_perf_add(W64_PERF_PRESENTER_GPU, uint64_t(ms * 1e6)); g.gpu_ms_ema = g.gpu_ms_ema < 0 ? ms : g.gpu_ms_ema * 0.8 + ms * 0.2; }
       }
       g.queries_written = false;
     }
@@ -1808,6 +1815,7 @@ VkResult VKAPI_CALL wrap_QueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* 
             std::chrono::duration<double, std::milli>(pace));
         g.last_sleep_ms = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - t0).count();
+        w64_perf_add(W64_PERF_FG_SLEEP, uint64_t(g.last_sleep_ms * 1e6));
       }
     }
   }
@@ -1947,6 +1955,13 @@ extern "C" PFN_vkVoidFunction sottr_winfg_gipa(void* real_gipa, VkInstance inst,
   return real(inst, name);
 }
 
+extern "C" void sottr_perf_winfg_snapshot(uint64_t out[6]) {
+  std::lock_guard<std::mutex> lk(g.mu);
+  out[0] = g_input_total.load(std::memory_order_relaxed);
+  out[1] = g_output_total.load(std::memory_order_relaxed);
+  out[2] = g.generated; out[3] = g.skipped;
+  out[4] = g.fallback + g.up_fallback; out[5] = g.upscaled;
+}
 extern "C" void sottr_winfg_stats(uint64_t* input, uint64_t* output, int* state) {
   if (input) *input = g_input_total.load(std::memory_order_relaxed);
   if (output) *output = g_output_total.load(std::memory_order_relaxed);
