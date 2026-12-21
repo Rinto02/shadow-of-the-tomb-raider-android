@@ -273,4 +273,17 @@
     <string name="lang_tchinese">Chinesisch (traditionell)</string>
     <string name="lang_koreana">Koreanisch</string>
     <string name="lang_arabic">Arabisch</string>
+    <string name="sec_saves">Spielstände</string>
+    <string name="btn_export_saves">Spielstände exportieren (ZIP)</string>
+    <string name="export_saves_detail">Profil + Spielstände in eine selbst gewählte Datei sichern</string>
+    <string name="btn_import_saves">Spielstände importieren (ZIP)</string>
+    <string name="import_saves_detail">Exportierte Save-ZIP wiederherstellen (aktuelle Spielstände werden vorher gesichert)</string>
+    <string name="save_import_confirm_title">Spielstände importieren?</string>
+    <string name="save_import_confirm_body">Save-Dateien aus der ZIP überschreiben gleichnamige Spielstände. Deine aktuellen Spielstände werden vorher in der App gesichert. Nur Profil-/Save-.dat-Dateien werden akzeptiert.</string>
+    <string name="save_import_confirm_yes">Importieren</string>
+    <string name="status_save_exported">Spielstände exportiert: %1$d Dateien (%2$d KB). ZIP sicher aufbewahren — Deinstallieren löscht die Spielstände in der App.</string>
+    <string name="status_save_export_empty">Noch keine Save-Dateien gefunden. Einmal spielen, damit das Spiel Profil/Save anlegt, dann exportieren.</string>
+    <string name="status_save_export_failed">Save-Export fehlgeschlagen: %1$s</string>
+    <string name="status_save_imported">Spielstände importiert: %1$d Dateien. Vorherige Spielstände als %2$s gesichert. Spiel starten und Spielstand laden.</string>
+    <string name="status_save_import_failed">Save-Import fehlgeschlagen: %1$s</string>
 </resources>

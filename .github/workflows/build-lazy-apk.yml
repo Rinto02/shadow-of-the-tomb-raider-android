@@ -50,7 +50,7 @@ jobs:
       # Source invariants only (mapping, HERBS wheel, Native default,
       # EN/DE strings); cheap, and before any expensive build step.
       - name: Check native touch invariants (sottr-native-touch-v1)
-        run: python3 tools/check_native_touch.py && python3 tests/check_upscale_spirv.py
+        run: python3 tools/check_native_touch.py && python3 tests/check_upscale_spirv.py && python3 tools/check_save_transfer.py
 
       - name: Free runner disk space
         run: |

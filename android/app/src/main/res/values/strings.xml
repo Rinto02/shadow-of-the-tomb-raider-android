@@ -273,4 +273,17 @@
     <string name="lang_tchinese">Chinese (Traditional)</string>
     <string name="lang_koreana">Korean</string>
     <string name="lang_arabic">Arabic</string>
+    <string name="sec_saves">Saves</string>
+    <string name="btn_export_saves">Export Saves (ZIP)</string>
+    <string name="export_saves_detail">Back up profile + saves to a file you choose</string>
+    <string name="btn_import_saves">Import Saves (ZIP)</string>
+    <string name="import_saves_detail">Restore an exported save ZIP (current saves backed up first)</string>
+    <string name="save_import_confirm_title">Import saves?</string>
+    <string name="save_import_confirm_body">Save files from the ZIP will overwrite matching saves. Your current saves are backed up inside the app first. Only profile/save .dat files are accepted.</string>
+    <string name="save_import_confirm_yes">Import</string>
+    <string name="status_save_exported">Saves exported: %1$d files (%2$d KB). Keep the ZIP somewhere safe — uninstalling deletes the in-app saves.</string>
+    <string name="status_save_export_empty">No save files found yet. Play once so the game creates a profile/save, then export.</string>
+    <string name="status_save_export_failed">Save export failed: %1$s</string>
+    <string name="status_save_imported">Saves imported: %1$d files. Previous saves backed up as %2$s. Start the game and load your save.</string>
+    <string name="status_save_import_failed">Save import failed: %1$s</string>
 </resources>
