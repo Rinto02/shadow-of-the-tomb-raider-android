@@ -34,32 +34,40 @@ extern void w64_reg_force(const char *key, const char *name, uint32_t type,
  * old code's values are menu-range inference, device log is the proof.
  * Order: preset first, compression overrides after (1=cheap, CAS 1=on;
  * 0/unset=no override), then AA/MotionBlur/DOF rows. Every launch,
- * deterministic like the old switches. */
+ * deterministic like the old switches.
+ * lowend-v1: W64_LOWEND=1 (Smooth/Low-end overlay, set by Java at
+ * launch, saved prefs untouched) selects a fourth column below Low:
+ * Shadow Off0 and LOD Lowest0, everything else 0; compression-switch
+ * overrides are ignored there so a saved cheap=1 (e.g. Shadow Low1)
+ * cannot raise a low-end value back up. */
 static int gfx_on(const char *name) { const char *e=getenv(name); return e && !strcmp(e,"1"); }
 void sottr_apply_gfx_switches(void)
 {
     const char *k = "hkcu\\software\\eidos montreal\\shadow of the tomb raider\\graphics";
     const char *preset = getenv("W64_GFX_PRESET");
     if (!preset || (strcmp(preset,"low") && strcmp(preset,"high"))) preset = "balanced";
-    int col = !strcmp(preset,"low") ? 0 : !strcmp(preset,"high") ? 2 : 1;
-    /*                                     low balanced high  (phone: Balanced not crippled,
-     * High = High textures not Ultra VRAM, BTAO kept) */
-    struct { const char *n; uint32_t v[3]; const char *env; uint32_t cheap; } t[] = {
-        { "TextureQuality",           {0,1,2}, "W64_GFX_TEX_LOW", 0 },
-        { "TextureFiltering",         {0,3,4}, "W64_GFX_ANISO_TRI", 0 },
-        { "ShadowQuality",            {1,2,3}, "W64_GFX_SHADOW_LOW", 1 },
-        { "ScreenSpaceContactShadows",{0,1,1}, "W64_GFX_CONTACT_OFF", 0 },
-        { "AmbientOcclusionQuality",  {0,1,1}, "W64_GFX_AO_OFF", 0 },
-        { "CAS",                      {0,0,0}, "W64_GFX_CAS", 1 },
-        { "VolumetricLighting",       {0,1,1}, "W64_GFX_VOL_OFF", 0 },
-        { "Tessellation",             {0,1,1}, "W64_GFX_TESS_OFF", 0 },
-        { "ScreenSpaceReflections",   {0,1,1}, "W64_GFX_SSR_OFF", 0 },
-        { "LevelOfDetail",            {1,2,3}, "W64_GFX_LOD_LOW", 1 },
+    const char *lee=getenv("W64_LOWEND");
+    int lowend = lee && !strcmp(lee,"1");
+    int col = lowend ? 3 : !strcmp(preset,"low") ? 0 : !strcmp(preset,"high") ? 2 : 1;
+    /*                                     low balanced high lowend (phone: Balanced not
+     * crippled, High = High textures not Ultra VRAM, BTAO kept;
+     * lowend-v1 column: shadow 0, LOD 0, rest 0) */
+    struct { const char *n; uint32_t v[4]; const char *env; uint32_t cheap; } t[] = {
+        { "TextureQuality",           {0,1,2,0}, "W64_GFX_TEX_LOW", 0 },
+        { "TextureFiltering",         {0,3,4,0}, "W64_GFX_ANISO_TRI", 0 },
+        { "ShadowQuality",            {1,2,3,0}, "W64_GFX_SHADOW_LOW", 1 },
+        { "ScreenSpaceContactShadows",{0,1,1,0}, "W64_GFX_CONTACT_OFF", 0 },
+        { "AmbientOcclusionQuality",  {0,1,1,0}, "W64_GFX_AO_OFF", 0 },
+        { "CAS",                      {0,0,0,0}, "W64_GFX_CAS", 1 },
+        { "VolumetricLighting",       {0,1,1,0}, "W64_GFX_VOL_OFF", 0 },
+        { "Tessellation",             {0,1,1,0}, "W64_GFX_TESS_OFF", 0 },
+        { "ScreenSpaceReflections",   {0,1,1,0}, "W64_GFX_SSR_OFF", 0 },
+        { "LevelOfDetail",            {1,2,3,0}, "W64_GFX_LOD_LOW", 1 },
     };
     uint32_t out[10];
     for (size_t i=0;i<10;i++) {
         out[i]=t[i].v[col];
-        if (gfx_on(t[i].env)) out[i]=t[i].cheap;
+        if (!lowend && gfx_on(t[i].env)) out[i]=t[i].cheap;
         w64_reg_force(k,t[i].n,4,&out[i],4);
     }
     const char *aa=getenv("W64_AA_MODE");
@@ -79,8 +87,8 @@ void sottr_apply_gfx_switches(void)
     if (!rs || sscanf(rs,"%dx%d",&sw,&sh)!=2 || sw<320 || sh<240 || sw>4096 || sh>4096) sw=sh=0;
     if (sw) { uint32_t w=(uint32_t)sw,h=(uint32_t)sh;
         w64_reg_force(k,"FullscreenWidth",4,&w,4); w64_reg_force(k,"FullscreenHeight",4,&h,4); }
-    w64_log_error("[gfx] gfx-real-v1 preset=%s render=%dx%d scale=%d%% resmod=%u tex=%u filt=%u shadow=%u contact=%u ao=%u cas=%u vol=%u tess=%u ssr=%u lod=%u aa=%s/%u motionblur=%d dof=%d dx12=0",
-        preset,sw,sh,scale,mod,out[0],out[1],out[2],out[3],out[4],out[5],out[6],out[7],out[8],out[9],aa,aav,mb,dof);
+    w64_log_error("[gfx] gfx-real-v1 lowend-v1 preset=%s lowend=%d render=%dx%d scale=%d%% resmod=%u tex=%u filt=%u shadow=%u contact=%u ao=%u cas=%u vol=%u tess=%u ssr=%u lod=%u aa=%s/%u motionblur=%d dof=%d dx12=0",
+        preset,lowend,sw,sh,scale,mod,out[0],out[1],out[2],out[3],out[4],out[5],out[6],out[7],out[8],out[9],aa,aav,mb,dof);
 }
 
 static void ret_zero_(CPU *c) { RET(0); }

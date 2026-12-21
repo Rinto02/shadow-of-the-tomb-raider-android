@@ -137,8 +137,15 @@ static void pin_big_cores(void)
     cpu_set_t set; CPU_ZERO(&set); int kept = 0;
     for (long i = 0; i < n; i++)
         if (mx ? cap[i] * 100 >= mx * 60 : i >= n / 2) { CPU_SET((int)i, &set); kept++; }
-    if (kept >= 2 && sched_setaffinity(0, sizeof set, &set) == 0)
-        w64_log("[perf] CPU affinity: %d/%ld big cores", kept, n);
+    /* lowend-v1 affinity guard: in Smooth/Low-end mode only pin when
+     * at least 4 big cores survive -- pinning a weak phone's job graph
+     * to 2-3 cores starves it worse than the little cores do. */
+    const char *le = getenv("W64_LOWEND");
+    int min_kept = (le && !strcmp(le, "1")) ? 4 : 2;
+    if (kept >= min_kept && sched_setaffinity(0, sizeof set, &set) == 0)
+        w64_log_error("[perf] lowend-v1 CPU affinity: %d/%ld big cores min-kept=%d", kept, n, min_kept);
+    else if (min_kept == 4)
+        w64_log_error("[perf] lowend-v1 CPU affinity skipped: kept=%d/%ld below guard 4", kept, n);
 }
 static void *game_thread(void *arg)
 {
@@ -895,12 +902,18 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
         w64_log("[diag] PanVK detected: capping VRAM budget to 1536 MiB, (no dxvk.maxChunkSize option in 2.7.1)");
     }
 
+    /* lowend-v1 actuals for the diagnostic line below; -1 = unknown
+     * because a debug DXVK_CONFIG_FILE replaced our conf. */
+    const char *le0 = getenv("W64_LOWEND");
+    int lowend0 = le0 && !strcmp(le0, "1");
+    const char *fe0 = getenv("W64_FPS_CAP");
+    int fcap0 = fe0 ? atoi(fe0) : 30;
+    if (fcap0 != 30 && fcap0 != 60 && fcap0 != 90 && fcap0 != 120) fcap0 = 30;
+    long pages0 = sysconf(_SC_PHYS_PAGES), ps0 = sysconf(_SC_PAGESIZE);
+    uint64_t ram0 = (pages0 > 0 && ps0 > 0) ? (uint64_t)pages0 * (uint64_t)ps0 : (8ull << 30);
+    int sync_latency = -1, compiler_threads = -1, max_device_memory = 0;
     int sottr_conf_written = 0;
     if (!getenv("DXVK_CONFIG_FILE")) {
-        const char *fe0 = getenv("W64_FPS_CAP");
-        int fcap0 = (fe0 && atoi(fe0) == 30) ? 30 : 60;
-        long pages0 = sysconf(_SC_PHYS_PAGES), ps0 = sysconf(_SC_PAGESIZE);
-        uint64_t ram0 = (pages0 > 0 && ps0 > 0) ? (uint64_t)pages0 * (uint64_t)ps0 : (8ull << 30);
         int low_ram0 = (ram0 <= (9ull << 30));
         char confp[1500];
         snprintf(confp, sizeof confp, "%s/dxvk.conf", dxvk_ns);
@@ -928,40 +941,42 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
              * default False, upstream warns it can cause rendering
              * issues, no SOTTR profile asks for it. GPL and every
              * other option stay upstream default.
-             * Switch semantics where possible: latency as before;
-             * async on = NO numCompilerThreads line (proof-v2: the
-             * ROTTR core-only default -- CI126 capped cold 2.7.1
-             * shader compilation at 2 threads with no DXVK cache,
-             * the slow/black first boot; upstream default uses the
-             * cores the process is allowed), async off = 1;
-             * cache is Mesa size only, in the env above. */
+             * lowend-v1 switch semantics: dxgi.maxFrameLatency=2 at
+             * every cap (was 1 at cap 30, which serialised present
+             * against the pacer; 2 above 30 is unchanged, low-end
+             * also 2). No syncInterval or other unverified option is
+             * written. Async on caps compiler threads at 4 (below),
+             * async off = 1; cache is Mesa size only, env above. */
+            sync_latency = 2;
             fprintf(cf,
                 "d3d11.disableMsaa = True\n"
                 "d3d11.floatControls = False\n"
                 "d3d11.invariantPosition = False\n"
                 "dxgi.maxFrameLatency = %d\n",
-                (fcap0 <= 30 && perf_on("W64_PERF_LATENCY")) ? 1 : 2); /* latency switch: 1 at 30 = tighter pacing */
-            /* issue4-defaults-ab-v1: the #4 patch capped async compiler
-             * threads at 3 (was 2 on main/v1.1). On DXVK 2.7.1 async-on
-             * deliberately writes NO cap (proof-v2 above: capping cold
-             * compilation slowed/blacked first boot), so the cap is NOT
-             * rebased as a default. W64_DXVK_COMPILER_THREADS=1..8 (via
-             * debug.sottrrecomp.env) forces a value for A/B only. */
+                sync_latency);
+            /* lowend-v1: async-on compiler threads default-cap at 4
+             * (upstream default could spawn a worker per allowed core
+             * and fight the game threads during cold compile; the old
+             * proof-v2 no-cap choice followed CI126's cap of 2, which
+             * starved cold compilation -- 4 is the middle, device
+             * proof pending). W64_DXVK_COMPILER_THREADS=1..8 (via
+             * debug.sottrrecomp.env) still overrides for A/B. */
             {
                 const char *ct = getenv("W64_DXVK_COMPILER_THREADS");
                 int ctn = ct ? atoi(ct) : 0;
-                if (ctn >= 1 && ctn <= 8)
-                    fprintf(cf, "dxvk.numCompilerThreads = %d\n", ctn);
-                else if (!perf_on("W64_PERF_ASYNC"))
-                    fprintf(cf, "dxvk.numCompilerThreads = 1\n");
+                compiler_threads = (ctn >= 1 && ctn <= 8) ? ctn
+                        : perf_on("W64_PERF_ASYNC") ? 4 : 1;
+                fprintf(cf, "dxvk.numCompilerThreads = %d\n", compiler_threads);
             }
-            if (is_panvk) {
-                fprintf(cf, "dxgi.maxDeviceMemory = 1536\n");
-            } else if (low_ram0) {
-                /* <=8 GB devices: the 2048 MiB DXGI VRAM cap stays;
-                 * the old 32 MiB chunk line has no 2.7.1 option. */
-                fprintf(cf, "dxgi.maxDeviceMemory = 2048\n");
+            if (is_panvk || (lowend0 && ram0 <= (6ull << 30))) {
+                max_device_memory = 1536;
+            } else if (lowend0 || low_ram0) {
+                /* low-end / <=9 GiB: 2048 MiB DXGI VRAM cap; the old
+                 * 32 MiB chunk line has no 2.7.1 option. */
+                max_device_memory = 2048;
             }
+            if (max_device_memory)
+                fprintf(cf, "dxgi.maxDeviceMemory = %d\n", max_device_memory);
             fclose(cf);
             setenv("DXVK_CONFIG_FILE", confp, 0);
             sottr_conf_written = 1;
@@ -975,11 +990,22 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     w64_log_error("[dxvk] dxvk-only-v2 proof-v2 switches async=partial (W64_PERF_ASYNC=%d -> compiler-threads=%s; no DXVK_ASYNC in 2.7.1, upstream compiler workers always run) "
                   "cache=partial (W64_PERF_CACHE=%d -> Mesa cache size only; no DXVK shader/state cache, no VkPipelineCache in 2.7.1, namespace=%s) "
                   "%s %s relaxed-barriers=upstream-default dropped-dead=dxvk.enableStateCache,dxvk.maxChunkSize config=%s",
-                  perf_on("W64_PERF_ASYNC"), getenv("W64_DXVK_COMPILER_THREADS") ? getenv("W64_DXVK_COMPILER_THREADS") : (perf_on("W64_PERF_ASYNC") ? "upstream-default" : "1"),
+                  perf_on("W64_PERF_ASYNC"), getenv("W64_DXVK_COMPILER_THREADS") ? getenv("W64_DXVK_COMPILER_THREADS") : (perf_on("W64_PERF_ASYNC") ? "4" : "1"),
                   perf_on("W64_PERF_CACHE"), dxvk_ns,
                   sottr_conf_written ? "float-controls=off-sottr-profile" : "float-controls=unknown-not-written",
                   sottr_conf_written ? "invariant-position=off-sottr-profile" : "invariant-position=unknown-not-written",
                   getenv("DXVK_CONFIG_FILE") ? getenv("DXVK_CONFIG_FILE") : "(none)");
+    {
+        const char *pp = getenv("SOTTR_PERF_PROFILE");
+        w64_log_error("[lowend-v1] lowend=%s effective=%d reason=%s cap=%d refresh=%s sync=%d compiler-threads=%d max-device-memory=%d perf-profile=%s",
+            getenv("W64_LOWEND_MODE") ? getenv("W64_LOWEND_MODE") : "auto",
+            lowend0,
+            getenv("W64_LOWEND_REASON") ? getenv("W64_LOWEND_REASON") : "native-direct",
+            fcap0,
+            getenv("W64_PANEL_REFRESH") ? getenv("W64_PANEL_REFRESH") : "?",
+            sync_latency, compiler_threads, max_device_memory,
+            (pp && !strcmp(pp, "1")) ? "opt-in" : "off");
+    }
 
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) { w64_log("[android] SDL_Init: %s", SDL_GetError()); return 1; }
@@ -993,7 +1019,7 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
     int fps_cap = fps_env ? atoi(fps_env) : 30;
     if (fps_cap != 30 && fps_cap != 60 && fps_cap != 90 && fps_cap != 120) fps_cap = 30;
     const char *preset = getenv("W64_GFX_PRESET");
-    if (!preset || !*preset) preset = "low"; /* issue4-defaults-ab-v1 fallback; Java always sets it */
+    if (!preset || !*preset) preset = "low"; /* lowend-v1 fallback; Java always sets it */
     w64_user32_set_screen(g_sw, g_sh);
     hp_wsi_set_screen((uint32_t)g_sw, (uint32_t)g_sh);
     char scr[32];

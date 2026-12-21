@@ -1,4 +1,5 @@
-/* perf-profile-v1: diagnostic-branch only, aggregate counters.
+/* perf-profile-v1: opt-in diagnostic only (SOTTR_PERF_PROFILE=1;
+ * default OFF so release play pays no counters/reporter), aggregate counters.
  * No guest addresses, function census, per-frame or per-draw logging.
  * Boundary wall times are inclusive and may span threads; thread CPU
  * comes from /proc. A 100 Hz state sample says whether registered
@@ -29,15 +30,12 @@ extern void w64_perf_sample_state(int present_tid, uint64_t out[7]) __attribute_
 extern void sottr_perf_winfg_snapshot(uint64_t out[6]) __attribute__((weak));
 extern void sottr_perf_gpu_samples(uint64_t *busy, uint64_t *samples) __attribute__((weak));
 
-int w64_perf_enabled(void)
+volatile int w64_perf_on_cached = -1;
+int w64_perf_enabled_slow(void)
 {
-    static _Atomic int on = -1;
-    int v = atomic_load_explicit(&on, memory_order_relaxed);
-    if (v < 0) {
-        const char *e = getenv("SOTTR_PERF_PROFILE");
-        v = !(e && !strcmp(e, "0"));
-        atomic_store_explicit(&on, v, memory_order_relaxed);
-    }
+    const char *e = getenv("SOTTR_PERF_PROFILE");
+    int v = (e && !strcmp(e, "1")) ? 1 : 0; /* opt-in; unset/0/other = off */
+    w64_perf_on_cached = v;
     return v;
 }
 void w64_perf_add(int cat, uint64_t ns)

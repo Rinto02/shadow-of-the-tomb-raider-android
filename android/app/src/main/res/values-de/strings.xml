@@ -193,6 +193,9 @@
     <string name="launcher_change">Ändern</string>
     <string name="launcher_import_first">Zuerst PC-Version importieren</string>
     <string name="label_preset">Grafik</string>
+    <string name="label_lowend">Smooth- / Low-End-Modus</string>
+    <string name="lowend_detail_on">Beim Start aktiv: 30 FPS, niedrigste Einstellungen, SGSR1 · deine Einstellungen bleiben gespeichert</string>
+    <string name="lowend_detail_off">Für schwache Handys: 30 FPS, niedrigste Einstellungen, SGSR1 · Auto erkennt dein Handy</string>
     <string name="label_resolution">Auflösung</string>
     <string name="label_frame_rate">Bildrate</string>
     <string name="label_resolution_scale">Auflösungsskala</string>
@@ -206,9 +209,9 @@
     <string name="label_gfx_tess">Tessellation Aus</string>
     <string name="label_gfx_ssr">Bildschirm-Reflexionen Aus</string>
     <string name="label_gfx_lod">Detailstufe Niedrig</string>
-    <string name="label_perf_async">Extra Shader-Compiler-Thread</string>
+    <string name="label_perf_async">Shader-Compiler-Threads (4)</string>
     <string name="label_perf_affinity">Big-Core CPU-Affinität</string>
-    <string name="label_perf_latency">Niedrige Frame-Latenz (30 FPS)</string>
+    <string name="label_perf_latency">Frame-Latenz Sync 2</string>
     <string name="label_perf_cache">Mesa Shader-Cache</string>
     <string name="label_driver">Vulkan-Treiber</string>
     <string name="label_hud">HUD</string>

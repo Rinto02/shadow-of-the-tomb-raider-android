@@ -355,66 +355,20 @@ int w64_reported_cpus(void)
             return cached;
         }
     }
-#ifdef __ANDROID__
-    /* On heterogeneous big.LITTLE SoCs (e.g. 4x A510 LITTLE + 3x Gold + 1x Prime),
-     * reporting all 8 cores causes RE Engine's synchronous per-frame job graph to schedule
-     * worker barriers across slow efficiency cores (capacity ~25% of prime), causing millions
-     * of context switches and thermal throttling. Count performance cores (>= 50% of max
-     * cpu_capacity, fallback >= 70% of max freq); all-big SoCs (e.g. 8 Elite) keep all 8. */
-    uint64_t vals[32] = { 0 }, max_v = 0;
-    int have = 0;
-    for (int i = 0; i < (int)online; i++) {
-        char p[128];
-        snprintf(p, sizeof p, "/sys/devices/system/cpu/cpu%d/cpu_capacity", i);
-        FILE *f = fopen(p, "r");
-        if (!f) continue;
-        unsigned long long v = 0;
-        if (fscanf(f, "%llu", &v) == 1 && v > 0) { vals[i] = (uint64_t)v; if (v > max_v) max_v = (uint64_t)v; have++; }
-        fclose(f);
-    }
-    int thresh_pct = 50;
-    if (have != (int)online || max_v == 0) {
-        have = 0; max_v = 0; thresh_pct = 70;
-        for (int i = 0; i < (int)online; i++) {
-            char p[128];
-            snprintf(p, sizeof p, "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", i);
-            FILE *f = fopen(p, "r");
-            if (!f) continue;
-            unsigned long long v = 0;
-            if (fscanf(f, "%llu", &v) == 1 && v > 0) { vals[i] = (uint64_t)v; if (v > max_v) max_v = (uint64_t)v; have++; }
-            fclose(f);
-        }
-    }
-    if (have == (int)online && max_v > 0) {
-        int perf = 0;
-        for (int i = 0; i < (int)online; i++) {
-            if (vals[i] * 100ull >= max_v * (uint64_t)thresh_pct) perf++;
-        }
-        if (perf >= 4 && perf < (int)online) {
-            const char *fe = getenv("W64_FPS_CAP");
-            int fcap = (fe && *fe) ? atoi(fe) : 0;
-            if (fcap > 0 && fcap <= 30 && perf > 4) perf = 4;
-            cached = perf;
-            w64_log("[cpu] reporting %d/%ld logical CPUs (big.LITTLE perf cores >=%d%% of %llu, fps=%d)",
-                    cached, online, thresh_pct, (unsigned long long)max_v, fcap);
-            return cached;
-        }
-    }
-    /* On all-big Oryon/flagship SoCs (e.g. Snapdragon 8 Elite / Gen 5 where all 8 cores exceed 50%
-     * capacity), cap reported CPUs to prevent RE Engine from spinning 8 full-clock worker threads
-     * and driving sustained thermal throttling: 4 CPUs at 30 FPS, max 6 CPUs at 60 FPS. */
-    {
-        const char *fe = getenv("W64_FPS_CAP");
-        int fcap = (fe && *fe) ? atoi(fe) : 0;
-        int cap = (fcap > 0 && fcap <= 30) ? 4 : fcap >= 90 ? (int)online : 6;
-        if ((int)online > cap) {
-            cached = cap;
-            w64_log("[cpu] reporting %d/%ld logical CPUs (mobile thermal cap, fps=%d)", cached, online, fcap);
-            return cached;
-        }
-    }
-#endif
-    cached = (int)online;
+    /* lowend-v1: reported CPUs are DECOUPLED from the FPS cap. The old
+     * cap-coupled rule (30 FPS -> 4 CPUs, 60 -> 6, 90+ -> all, plus a
+     * big.LITTLE perf-core count) starved the job graph exactly when
+     * the player picked the stable 30 cap; pacing is the pacer's job,
+     * not the CPU census. Report min(online, 6) at every cap (all
+     * cores when online <= 6); Smooth/Low-end mode (W64_LOWEND=1)
+     * reports min(online, 4) to bound worker wakeups/heat there. */
+    const char *le = getenv("W64_LOWEND");
+    int lowend = le && !strcmp(le, "1");
+    int cap = lowend ? 4 : 6;
+    cached = (int)online < cap ? (int)online : cap;
+    const char *fe = getenv("W64_FPS_CAP");
+    w64_log_error("[cpu] lowend-v1 reporting %d/%ld logical CPUs lowend=%d fps-cap=%s cap-independent=1",
+            cached, online, lowend, fe && *fe ? fe : "?");
     return cached;
 }
 static void sysinfo(uint8_t *b)

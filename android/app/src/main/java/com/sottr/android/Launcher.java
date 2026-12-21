@@ -61,7 +61,8 @@ public class Launcher extends Activity {
     static final String PREF_RES = "res_mode";     // RenderRes modes; saved 900/1080 migrate
     static final String PREF_PRESET = "gfx_preset"; // low | balanced | high
     static final String PREF_FPS = "fps_cap";      // 30 | 60 | 90 | 120
-    static final String PREF_AA = "aa_mode";       // off | smaa | taa, default taa
+    static final String PREF_AA = "aa_mode";       // off | smaa | taa; untouched: off on Low/low-end, else taa
+    static final String PREF_LOWEND = "perf_lowend"; // auto | on | off, default auto (lowend-v1)
     static final String PREF_MOTION_BLUR = "motion_blur"; // default off
     static final String PREF_DOF = "depth_of_field";      // default off
     static final String PREF_WINFG = "winfg_x2";   // Win-FG x2, default off
@@ -83,9 +84,45 @@ public class Launcher extends Activity {
             R.string.lang_spanish, R.string.lang_koreana, R.string.lang_polish,
             R.string.lang_brazilian, R.string.lang_russian, R.string.lang_schinese,
             R.string.lang_tchinese, R.string.lang_arabic};
-    static String aaMode(SharedPreferences p) {
-        String m = p.getString(PREF_AA, "taa");
-        return "off".equals(m) || "smaa".equals(m) ? m : "taa";
+    /* lowend-v1 Smooth/Low-end mode: Auto/On/Off pref, overlay applied
+     * at launch only -- saved prefs are never overwritten, so turning
+     * it Off restores the player's exact settings. Auto triggers on
+     * RAM<=6.5GiB, a weak GPU, or RAM<=9GiB with a mid GPU (DeviceTier);
+     * an unknown GPU never auto-triggers. */
+    static String lowendMode(SharedPreferences p) {
+        String m = p.getString(PREF_LOWEND, "auto");
+        return "on".equals(m) || "off".equals(m) ? m : "auto";
+    }
+    static final class LowEnd {
+        final String mode, reason; final boolean effective;
+        LowEnd(String mode, boolean effective, String reason) {
+            this.mode = mode; this.effective = effective; this.reason = reason;
+        }
+    }
+    static LowEnd lowEnd(android.content.Context ctx, SharedPreferences p) {
+        String mode = lowendMode(p);
+        if ("on".equals(mode)) return new LowEnd(mode, true, "manual-on");
+        if ("off".equals(mode)) return new LowEnd(mode, false, "manual-off");
+        String reason = DeviceTier.detect(ctx).autoLowEndReason();
+        return new LowEnd(mode, reason != null, reason != null ? reason : "auto-none");
+    }
+    static String presetMode(SharedPreferences p) {
+        String m = p.getString(PREF_PRESET, "low");
+        return "balanced".equals(m) || "high".equals(m) ? m : "low";
+    }
+    /** Saved AA, or the untouched default: Off on Low preset / low-end
+     *  (TAA was the old universal default, even on Low), else TAA. An
+     *  explicitly saved AA choice is always kept here; the low-end
+     *  launch overlay (effectiveAa) is the only thing that overrides it. */
+    static String aaMode(android.content.Context ctx, SharedPreferences p) {
+        if (p.contains(PREF_AA)) {
+            String m = p.getString(PREF_AA, "taa");
+            return "off".equals(m) || "smaa".equals(m) ? m : "taa";
+        }
+        return ("low".equals(presetMode(p)) || lowEnd(ctx, p).effective) ? "off" : "taa";
+    }
+    static String effectiveAa(android.content.Context ctx, SharedPreferences p) {
+        return lowEnd(ctx, p).effective ? "off" : aaMode(ctx, p);
     }
     static String upscaleMode(SharedPreferences p) {
         String m = p.getString(PREF_UPSCALE, "off");
@@ -100,11 +137,53 @@ public class Launcher extends Activity {
         for (String l : LANG_VALUES) if (l.equals(m)) return m;
         return "game";
     }
-    static int fpsCap(SharedPreferences p) {
-        /* issue4-defaults-ab-v1: fresh-install default 30 (stable pacing,
-         * GPU-bound); saved 60/90/120 prefs are kept. */
-        int f = p.getInt(PREF_FPS, 30);
-        return f == 60 || f == 90 || f == 120 ? f : 30;
+    /** Saved FPS cap, or the tiered untouched default (lowend-v1):
+     *  flagship/high-end (RAM>9GiB, not weak GPU) 60, everyone else 30.
+     *  Untouched prefs read through this fallback, so existing installs
+     *  that never touched the cap get the tier default too; any saved
+     *  cap is kept exactly. The low-end overlay cap is effectiveFpsCap. */
+    static int fpsCap(android.content.Context ctx, SharedPreferences p) {
+        if (p.contains(PREF_FPS)) {
+            int f = p.getInt(PREF_FPS, 30);
+            return f == 60 || f == 90 || f == 120 ? f : 30;
+        }
+        if (lowEnd(ctx, p).effective) return 30;
+        return DeviceTier.detect(ctx).highEnd() ? 60 : 30;
+    }
+    static int effectiveFpsCap(android.content.Context ctx, SharedPreferences p) {
+        return lowEnd(ctx, p).effective ? 30 : fpsCap(ctx, p);
+    }
+    /** Saved resolution scale, or the tiered untouched default: the old
+     *  universal 540+75% stack is gone -- high-end 540/100, low-end
+     *  540/50, the middle keeps 75. Saved values are kept exactly. */
+    static int gfxScale(android.content.Context ctx, SharedPreferences p) {
+        if (p.contains(PREF_GFX_SCALE)) {
+            int v = p.getInt(PREF_GFX_SCALE, 75);
+            return v == 50 || v == 100 ? v : 75;
+        }
+        if (lowEnd(ctx, p).effective) return 50;
+        return DeviceTier.detect(ctx).highEnd() ? 100 : 75;
+    }
+    static int effectiveGfxScale(android.content.Context ctx, SharedPreferences p) {
+        return lowEnd(ctx, p).effective ? 50 : gfxScale(ctx, p);
+    }
+    /* lowend-v1 launch overlay values (saved prefs untouched). */
+    static boolean effectiveMotionBlur(android.content.Context ctx, SharedPreferences p) {
+        return !lowEnd(ctx, p).effective && p.getBoolean(PREF_MOTION_BLUR, false);
+    }
+    static boolean effectiveDof(android.content.Context ctx, SharedPreferences p) {
+        return !lowEnd(ctx, p).effective && p.getBoolean(PREF_DOF, false);
+    }
+    static boolean effectiveWinfg(android.content.Context ctx, SharedPreferences p) {
+        return !lowEnd(ctx, p).effective && p.getBoolean(PREF_WINFG, false);
+    }
+    static String effectiveUpscale(android.content.Context ctx, SharedPreferences p, int panelW) {
+        if (lowEnd(ctx, p).effective) return panelW <= 1920 ? "sgsr1" : "off";
+        return upscaleMode(p);
+    }
+    static String effectiveSharpen(android.content.Context ctx, SharedPreferences p, int panelW) {
+        if (lowEnd(ctx, p).effective && panelW <= 1920) return "low";
+        return sharpenMode(p);
     }
     /** Real landscape panel pixels {w, h}, shared by label and game. */
     static int[] panelSize(Activity a) {
@@ -133,9 +212,9 @@ public class Launcher extends Activity {
     }
     static final String PREF_HUD = "hud_on";       // boolean, default on
     static final String PREF_PERF = "perf_tweaks"; // legacy master switch: default for the split switches below
-    static final String PREF_PERF_ASYNC = "perf_async";       // partial on 2.7.1: upstream-default compiler threads vs 1 (no DXVK_ASYNC)
+    static final String PREF_PERF_ASYNC = "perf_async";       // partial on 2.7.1: compiler threads capped at 4 vs 1 (no DXVK_ASYNC)
     static final String PREF_PERF_AFFINITY = "perf_affinity"; // pin game threads to big cores
-    static final String PREF_PERF_LATENCY = "perf_latency";   // dxgi.maxFrameLatency=1 at 30 FPS
+    static final String PREF_PERF_LATENCY = "perf_latency";   // retained switch; lowend-v1 fixes dxgi.maxFrameLatency=2 at every cap
     static final String PREF_PERF_CACHE = "perf_cache";       // partial on 2.7.1: Mesa cache size only (no DXVK on-disk cache)
 
     /** Split perf switch value; unset switches inherit the old master toggle (default on). */
@@ -191,6 +270,7 @@ public class Launcher extends Activity {
     private RowButton exportSavesBtn, importSavesBtn;
     private RowButton perfAsyncBtn, perfAffinityBtn, perfLatencyBtn, perfCacheBtn;
     private RowButton aaBtn, motionBlurBtn, dofBtn, winfgBtn, upscaleBtn, sharpenBtn, langBtn;
+    private RowButton lowendBtn;
     private RowButton gfxScaleBtn, gfxTexBtn, gfxShadowBtn, gfxContactBtn, gfxAoBtn,
             gfxAnisoBtn, gfxCasBtn, gfxVolBtn, gfxTessBtn, gfxSsrBtn, gfxLodBtn;
     private RowButton gamepadBtn, padCustomizeBtn, padPopupBtn, resetPadBtn;
@@ -413,24 +493,19 @@ public class Launcher extends Activity {
         return getString(R.string.drv_auto);
     }
 
-    private boolean isLowRamDevice() {
-        android.app.ActivityManager am = (android.app.ActivityManager) getSystemService(ACTIVITY_SERVICE);
-        if (am == null) return false;
-        android.app.ActivityManager.MemoryInfo mi = new android.app.ActivityManager.MemoryInfo();
-        am.getMemoryInfo(mi);
-        return mi.totalMem > 0L && mi.totalMem <= (9L << 30);
-    }
-
-    /* issue4-defaults-ab-v1 (reporter A/B, issue #4): lower first-launch
-     * defaults -- Low preset, 540 mode (960 wide) on EVERY device, 75%
-     * resolution scale, 30 FPS cap. The inverted low-RAM default from
-     * main/v1.1 (<=9 GB got 720-1080p, stronger phones 540p) was already
-     * fixed on modern-dxvk (low-RAM 540 / others 720); this lowers the
-     * non-low-RAM side too. Win-FG/upscale stay OFF, HUD on, driver
-     * Auto. Saved prefs are unaffected: existing installs keep their
-     * settings, so the A/B sets both profiles manually. */
+    /* lowend-v1 tiered untouched defaults (supersedes the
+     * issue4-defaults-ab-v1 universal Low/540/75/30): Low preset and
+     * 540 render mode on every device, but the untouched FPS cap and
+     * resolution scale follow the device tier -- flagship/high-end
+     * (RAM>9GiB, not weak GPU) 60 FPS + 100% scale, low-end effective
+     * 30 FPS + 50% scale, the middle 30 + 75%. AA untouched defaults
+     * Off on Low/low-end. All of this is read-through fallback only:
+     * saved prefs are never rewritten, and the Smooth/Low-end overlay
+     * (cap 30, scale 50, AA/motion-blur/DOF/Win-FG off, SGSR1+low
+     * sharpen on panels <=1920 wide, low-end preset column) applies
+     * at launch on top of whatever is saved. Win-FG/upscale otherwise
+     * stay OFF by default, HUD on, driver Auto. */
     private String defaultPreset() { return "low"; }
-    private int defaultFps() { return 30; }
     private String defaultRes() { return "540"; }
     private String currentResMode(SharedPreferences p) {
         int[] panel = panelSize(this);
@@ -482,19 +557,24 @@ public class Launcher extends Activity {
         SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
         if (presetBtn == null) return;
 
-        String preset = p.getString(PREF_PRESET, defaultPreset());
+        String preset = presetMode(p);
         int pStr = "balanced".equals(preset) ? R.string.preset_balanced
                 : "high".equals(preset) ? R.string.preset_high : R.string.preset_low;
         int pShort = "balanced".equals(preset) ? R.string.value_balanced
                 : "high".equals(preset) ? R.string.value_high : R.string.value_low;
         presetBtn.setRow(getString(R.string.label_preset), getString(pShort), getString(pStr));
+        LowEnd le = lowEnd(this, p);
+        lowendBtn.setRow(getString(R.string.label_lowend),
+                getString("on".equals(le.mode) ? R.string.hud_on
+                        : "off".equals(le.mode) ? R.string.hud_off : R.string.value_auto),
+                getString(le.effective ? R.string.lowend_detail_on : R.string.lowend_detail_off));
 
         int[] panel = panelSize(this);
         String res = currentResMode(p);
         int[] rs = RenderRes.renderSize(res, panel[0], panel[1]);
         resBtn.setRow(getString(R.string.label_resolution), rs[0] + "\u00d7" + rs[1],
                 "native".equals(res) ? getString(R.string.res_native) : null);
-        String aa = aaMode(p);
+        String aa = aaMode(this, p);
         aaBtn.setRow(getString(R.string.label_aa),
                 getString("off".equals(aa) ? R.string.hud_off
                         : "smaa".equals(aa) ? R.string.aa_smaa : R.string.aa_taa), null);
@@ -502,7 +582,7 @@ public class Launcher extends Activity {
                 onOff(p.getBoolean(PREF_MOTION_BLUR, false)), null);
         dofBtn.setRow(getString(R.string.label_dof),
                 onOff(p.getBoolean(PREF_DOF, false)), null);
-        int fps = fpsCap(p);
+        int fps = fpsCap(this, p);
         fpsBtn.setRow(getString(R.string.label_frame_rate), getString(R.string.value_fps, fps),
                 getString(fps == 30 ? R.string.fps_30 : fps == 90 ? R.string.fps_90
                         : fps == 120 ? R.string.fps_120 : R.string.fps_60));
@@ -524,7 +604,7 @@ public class Launcher extends Activity {
         perfAffinityBtn.setRow(getString(R.string.label_perf_affinity), onOff(perfPref(p, PREF_PERF_AFFINITY)), null);
         perfLatencyBtn.setRow(getString(R.string.label_perf_latency), onOff(perfPref(p, PREF_PERF_LATENCY)), null);
         perfCacheBtn.setRow(getString(R.string.label_perf_cache), onOff(perfPref(p, PREF_PERF_CACHE)), null);
-        gfxScaleBtn.setRow(getString(R.string.label_resolution_scale), p.getInt(PREF_GFX_SCALE, 75) + "%", null);
+        gfxScaleBtn.setRow(getString(R.string.label_resolution_scale), gfxScale(this, p) + "%", null);
         gfxTexBtn.setRow(getString(R.string.label_gfx_tex), onOff(gfxPref(p, PREF_GFX_TEX_LOW)), null);
         gfxShadowBtn.setRow(getString(R.string.label_gfx_shadow), onOff(gfxPref(p, PREF_GFX_SHADOW_LOW)), null);
         gfxContactBtn.setRow(getString(R.string.label_gfx_contact), onOff(gfxPref(p, PREF_GFX_CONTACT_OFF)), null);
@@ -632,7 +712,7 @@ public class Launcher extends Activity {
         sb.append("=== Shadow of the Tomb Raider Android Diagnostic Header ===\n");
         sb.append("App: v").append(BuildConfig.VERSION_NAME)
           .append(" (code ").append(BuildConfig.VERSION_CODE)
-          .append(", on-device AOT aot=on-device-v3 aot-harvest-v2 aot-compile-v3 sottrjit-v7 sync-transition-v1 code-l1=8192 com-cache=512 hud=5ms registry=loaded sottr-eclipse-launcher-v1 pad-nav=1 touch-back=1 dxvk-only-v2 gfx-real-v1 winfg-v1 upscale-v1 hud-honest-v1)").append(")\n");
+          .append(", on-device AOT aot=on-device-v3 aot-harvest-v2 aot-compile-v3 sottrjit-v7 sync-transition-v1 code-l1=8192 com-cache=512 hud=5ms registry=loaded sottr-eclipse-launcher-v1 pad-nav=1 touch-back=1 dxvk-only-v2 gfx-real-v1 winfg-v1 upscale-v1 hud-honest-v1 lowend-v1)").append(")\n");
         sb.append("Device: ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL)
           .append(" (Android ").append(Build.VERSION.RELEASE).append(" / API ").append(Build.VERSION.SDK_INT);
         if (Build.VERSION.SDK_INT >= 31 && Build.SOC_MODEL != null && !Build.SOC_MODEL.isEmpty()) {
@@ -642,19 +722,32 @@ public class Launcher extends Activity {
         int[] dPanel = panelSize(this);
         String dRes = currentResMode(p);
         int[] dRs = RenderRes.renderSize(dRes, dPanel[0], dPanel[1]);
-        sb.append("Launcher Settings: gfx-real-v1=1 res=").append(dRes)
+        /* lowend-v1: ACTUAL launch values (tiered untouched defaults +
+         * low-end overlay), not the old unconditional defaults-ab-v1
+         * claim. Saved-but-overridden values stay visible as saved-*. */
+        LowEnd dLe = lowEnd(this, p);
+        DeviceTier dTier = DeviceTier.detect(this);
+        sb.append("Launcher Settings: gfx-real-v1=1 lowend-v1 lowend=").append(dLe.mode)
+          .append(" effective=").append(dLe.effective ? 1 : 0)
+          .append(" reason=").append(dLe.reason)
+          .append(" gpu=").append(dTier.gpuName)
+          .append(" ram-gib=").append(String.format(Locale.ROOT, "%.1f", dTier.ramBytes / 1073741824.0))
+          .append(" res=").append(dRes)
           .append(" render=").append(dRs[0]).append('x').append(dRs[1])
           .append(" panel=").append(dPanel[0]).append('x').append(dPanel[1])
-          .append(" preset=").append(p.getString(PREF_PRESET, defaultPreset()))
-          .append(" aa=").append(aaMode(p))
-          .append(" motionblur=").append(p.getBoolean(PREF_MOTION_BLUR, false) ? 1 : 0)
-          .append(" dof=").append(p.getBoolean(PREF_DOF, false) ? 1 : 0)
-          .append(" fps=").append(fpsCap(p))
-          .append(" winfg-v1=").append(p.getBoolean(PREF_WINFG, false) ? "x2" : "off")
-          .append(" upscale-v1=").append(upscaleMode(p))
-          .append(" sharpen=").append(sharpenMode(p))
-          .append(" scale=").append(p.getInt(PREF_GFX_SCALE, 75))
-          .append(" gfx-overrides=").append(gfxOverrideSummary(p))
+          .append(" preset=").append(dLe.effective ? "lowend-column" : presetMode(p))
+          .append(" saved-preset=").append(presetMode(p))
+          .append(" aa=").append(effectiveAa(this, p))
+          .append(" motionblur=").append(effectiveMotionBlur(this, p) ? 1 : 0)
+          .append(" dof=").append(effectiveDof(this, p) ? 1 : 0)
+          .append(" fps=").append(effectiveFpsCap(this, p))
+          .append(" saved-fps=").append(fpsCap(this, p))
+          .append(" winfg-v1=").append(effectiveWinfg(this, p) ? "x2" : "off")
+          .append(" upscale-v1=").append(effectiveUpscale(this, p, dPanel[0]))
+          .append(" sharpen=").append(effectiveSharpen(this, p, dPanel[0]))
+          .append(" scale=").append(effectiveGfxScale(this, p))
+          .append(" saved-scale=").append(gfxScale(this, p))
+          .append(" gfx-overrides=").append(dLe.effective ? "ignored-lowend" : gfxOverrideSummary(p))
           .append(" perf=async:").append(perfPref(p, PREF_PERF_ASYNC) ? 1 : 0)
           .append(",affinity:").append(perfPref(p, PREF_PERF_AFFINITY) ? 1 : 0)
           .append(",latency:").append(perfPref(p, PREF_PERF_LATENCY) ? 1 : 0)
@@ -664,7 +757,7 @@ public class Launcher extends Activity {
           .append(" hud=").append(p.getBoolean(PREF_HUD, true) ? 1 : 0)
           .append(" touch_layout=").append(touchLayout(p))
           .append(" pad_popup=").append(p.getBoolean(PREF_PAD_POPUP, true))
-          .append(" hud-honest-v1=measured-presents defaults-ab-v1=low/540/75/30\n");
+          .append(" hud-honest-v1=measured-presents\n");
         VulkanDriverManager.CustomDriver cd = VulkanDriverManager.findSelected(this, p);
         // dxvk-only-v2: one backend for every driver, so the selected
         // line is unconditional. What actually loaded last launch
@@ -1564,6 +1657,7 @@ public class Launcher extends Activity {
             updateSettingButtons();
         };
         presetBtn = settingButton(v -> adjustPreset.accept(1), adjustPreset);
+        lowendBtn = cycleButton(PREF_LOWEND, "auto", new String[]{"auto", "on", "off"});
         java.util.function.IntConsumer adjustRes = dir -> {
             SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
             int[] panel = panelSize(this);
@@ -1574,13 +1668,19 @@ public class Launcher extends Activity {
             updateSettingButtons();
         };
         resBtn = settingButton(v -> adjustRes.accept(1), adjustRes);
-        aaBtn = cycleButton(PREF_AA, "taa", new String[]{"off", "smaa", "taa"});
+        java.util.function.IntConsumer adjustAa = dir -> {
+            SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+            String[] vals = {"off", "smaa", "taa"};
+            p.edit().putString(PREF_AA, cycleValue(vals, aaMode(this, p), dir)).apply();
+            updateSettingButtons();
+        };
+        aaBtn = settingButton(v -> adjustAa.accept(1), adjustAa);
         motionBlurBtn = toggleButton(PREF_MOTION_BLUR, false);
         dofBtn = toggleButton(PREF_DOF, false);
         java.util.function.IntConsumer adjustFps = dir -> {
             SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
             int[] vals = {30, 60, 90, 120};
-            p.edit().putInt(PREF_FPS, cycleValue(vals, fpsCap(p), dir)).apply();
+            p.edit().putInt(PREF_FPS, cycleValue(vals, fpsCap(this, p), dir)).apply();
             updateSettingButtons();
         };
         fpsBtn = settingButton(v -> adjustFps.accept(1), adjustFps);
@@ -1595,7 +1695,7 @@ public class Launcher extends Activity {
         java.util.function.IntConsumer adjustScale = dir -> {
             SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
             int[] vals = {50, 75, 100};
-            p.edit().putInt(PREF_GFX_SCALE, cycleValue(vals, p.getInt(PREF_GFX_SCALE, 75), dir)).apply();
+            p.edit().putInt(PREF_GFX_SCALE, cycleValue(vals, gfxScale(this, p), dir)).apply();
             updateSettingButtons();
         };
         gfxScaleBtn = settingButton(v -> adjustScale.accept(1), adjustScale);
@@ -1742,6 +1842,7 @@ public class Launcher extends Activity {
         gfxPage.setOrientation(LinearLayout.VERTICAL);
         gfxPage.addView(sectionLabel(R.string.sec_graphics));
         addFeature(gfxPage, SCREEN_GRAPHICS, presetBtn);
+        addFeature(gfxPage, SCREEN_GRAPHICS, lowendBtn);
         addFeature(gfxPage, SCREEN_GRAPHICS, resBtn);
         addFeature(gfxPage, SCREEN_GRAPHICS, aaBtn);
         addFeature(gfxPage, SCREEN_GRAPHICS, motionBlurBtn);
@@ -2051,13 +2152,18 @@ public class Launcher extends Activity {
         i.putExtra("user_dir", userDir(this).getAbsolutePath());
         i.putExtra("save_dir", saveDir(this).getAbsolutePath());
         i.putExtra("res_mode", currentResMode(p));
-        i.putExtra("gfx_preset", p.getString(PREF_PRESET, defaultPreset()));
-        i.putExtra("fps_cap", fpsCap(p));
+        int[] startPanel = panelSize(this);
+        LowEnd startLe = lowEnd(this, p);
+        i.putExtra("gfx_preset", presetMode(p));
+        i.putExtra("perf_lowend", startLe.mode);
+        i.putExtra("perf_lowend_effective", startLe.effective);
+        i.putExtra("perf_lowend_reason", startLe.reason);
+        i.putExtra("fps_cap", effectiveFpsCap(this, p));
         i.putExtra("perf_async", perfPref(p, PREF_PERF_ASYNC));
         i.putExtra("perf_affinity", perfPref(p, PREF_PERF_AFFINITY));
         i.putExtra("perf_latency", perfPref(p, PREF_PERF_LATENCY));
         i.putExtra("perf_cache", perfPref(p, PREF_PERF_CACHE));
-        i.putExtra("gfx_scale", p.getInt(PREF_GFX_SCALE, 75));
+        i.putExtra("gfx_scale", effectiveGfxScale(this, p));
         i.putExtra("gfx_tex_low", gfxPref(p, PREF_GFX_TEX_LOW));
         i.putExtra("gfx_shadow_low", gfxPref(p, PREF_GFX_SHADOW_LOW));
         i.putExtra("gfx_contact_off", gfxPref(p, PREF_GFX_CONTACT_OFF));
@@ -2068,12 +2174,12 @@ public class Launcher extends Activity {
         i.putExtra("gfx_tess_off", gfxPref(p, PREF_GFX_TESS_OFF));
         i.putExtra("gfx_ssr_off", gfxPref(p, PREF_GFX_SSR_OFF));
         i.putExtra("gfx_lod_low", gfxPref(p, PREF_GFX_LOD_LOW));
-        i.putExtra("aa_mode", aaMode(p));
-        i.putExtra("motion_blur", p.getBoolean(PREF_MOTION_BLUR, false));
-        i.putExtra("depth_of_field", p.getBoolean(PREF_DOF, false));
-        i.putExtra("winfg_x2", p.getBoolean(PREF_WINFG, false));
-        i.putExtra("upscale_mode", upscaleMode(p));
-        i.putExtra("upscale_sharpen", sharpenMode(p));
+        i.putExtra("aa_mode", effectiveAa(this, p));
+        i.putExtra("motion_blur", effectiveMotionBlur(this, p));
+        i.putExtra("depth_of_field", effectiveDof(this, p));
+        i.putExtra("winfg_x2", effectiveWinfg(this, p));
+        i.putExtra("upscale_mode", effectiveUpscale(this, p, startPanel[0]));
+        i.putExtra("upscale_sharpen", effectiveSharpen(this, p, startPanel[0]));
         i.putExtra("game_lang", gameLang(p));
         i.putExtra(PREF_TOUCH_LAYOUT, touchLayout(p));
         i.putExtra("pad_popup", p.getBoolean(PREF_PAD_POPUP, true));

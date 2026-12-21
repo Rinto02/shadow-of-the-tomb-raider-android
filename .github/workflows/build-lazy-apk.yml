@@ -50,7 +50,7 @@ jobs:
       # Source invariants only (mapping, HERBS wheel, Native default,
       # EN/DE strings); cheap, and before any expensive build step.
       - name: Check native touch invariants (sottr-native-touch-v1)
-        run: python3 tools/check_native_touch.py && python3 tests/check_upscale_spirv.py && python3 tools/check_save_transfer.py
+        run: python3 tools/check_native_touch.py && python3 tests/check_upscale_spirv.py && python3 tools/check_save_transfer.py && python3 tools/check_lowend.py
 
       - name: Free runner disk space
         run: |
@@ -267,8 +267,9 @@ jobs:
           grep -m1 -F 'upscale-v1 summary presents' /tmp/libmain.strings
           grep -m1 -F 'SOTTR_SURFACE_SIZE' /tmp/libmain.strings
           # proof-v2: guest _dup2 cannot kill stderr.log, presenter and
-          # present/surface proof always exported, compiler threads not
-          # capped at 2 on a cold cache.
+          # present/surface proof always exported. lowend-v1: async
+          # compiler threads default-cap at 4 (not 2), sync latency 2,
+          # CPU census decoupled from the cap, profiler opt-in.
           grep -m1 -F 'proof-v2 _dup2(%d, %d) refused' /tmp/libmain.strings
           grep -m1 -F 'proof-v2 first-present hr=' /tmp/libmain.strings
           grep -m1 -F 'proof-v2 first-ok-present' /tmp/libmain.strings
@@ -276,7 +277,13 @@ jobs:
           grep -m1 -F 'sparse-proof-v1=present+device+input' /tmp/libmain.strings
           grep -m1 -F 'proof-v2 surface buffers=' /tmp/libmain.strings
           grep -m1 -F 'proof-v2 switches async=partial' /tmp/libmain.strings
-          grep -m1 -F 'upstream-default' /tmp/libmain.strings
+          grep -m1 -F '[lowend-v1] lowend=%s effective=%d reason=%s cap=%d refresh=%s sync=%d' /tmp/libmain.strings
+          grep -m1 -F 'lowend-v1 reporting %d/%ld logical CPUs' /tmp/libmain.strings
+          grep -m1 -F 'dxgi.maxFrameLatency = %d' /tmp/libmain.strings
+          grep -m1 -F 'dxvk.numCompilerThreads = %d' /tmp/libmain.strings
+          grep -m1 -F 'SOTTR_PERF_PROFILE' /tmp/libmain.strings
+          ! grep -q -F 'defaults-ab-v1' /tmp/libmain.strings
+          ! grep -q -F 'syncInterval' /tmp/libmain.strings
           ! grep -qi 'zerofg' /tmp/libmain.strings
           ! grep -q -F 'FramerateSetting' /tmp/libmain.strings
           ! grep -q -F 'PCTextureQuality' /tmp/libmain.strings
@@ -317,6 +324,9 @@ jobs:
           grep -m1 -F 'lib/arm64-v8a/libvulkan_turnip.so' /tmp/dex.strings
           grep -m1 -F 'DXVK Backend (selected): dxvk-only-v2 backend=dxvk-2.7.1 (libmain, every driver; no DXVK-Native fallback)' /tmp/dex.strings
           grep -m1 -F 'aot-compile-v3' /tmp/dex.strings
+          grep -m1 -F 'perf_lowend' /tmp/dex.strings
+          grep -m1 -F '[lowend-v1] lowend=' /tmp/dex.strings
+          ! grep -q -F 'defaults-ab-v1' /tmp/dex.strings
           ! grep -q -F 'dual-dxvk' /tmp/dex.strings
           ! grep -q -F 'vkpreflight' /tmp/dex.strings
           ! grep -q -F 'main19' /tmp/dex.strings

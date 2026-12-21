@@ -746,18 +746,36 @@ public class SottrActivity extends SDLActivity {
         String saveDir = Launcher.saveDir(this).getAbsolutePath();
         nativeSetenv("W64_SAVEDIR", saveDir);
 
+        /* lowend-v1 Smooth/Low-end overlay: launcher extras win, else
+         * recompute from prefs+tier (direct launch). The overlay only
+         * changes launch values/env below; saved prefs are untouched. */
+        Launcher.LowEnd lowEnd;
+        if (in != null && in.hasExtra("perf_lowend_effective")) {
+            String m = in.getStringExtra("perf_lowend");
+            String r = in.getStringExtra("perf_lowend_reason");
+            lowEnd = new Launcher.LowEnd(m != null ? m : "auto",
+                    in.getBooleanExtra("perf_lowend_effective", false),
+                    r != null ? r : "launcher");
+        } else {
+            lowEnd = Launcher.lowEnd(this, prefs);
+        }
+        int[] panelEarly = Launcher.panelSize(this);
         /* Graphics preset & FPS cap */
-        String preset = (in != null && in.hasExtra("gfx_preset")) ? in.getStringExtra("gfx_preset") : prefs.getString(Launcher.PREF_PRESET, "low");
+        String preset = (in != null && in.hasExtra("gfx_preset")) ? in.getStringExtra("gfx_preset") : Launcher.presetMode(prefs);
         if (!"low".equals(preset) && !"high".equals(preset) && !"balanced".equals(preset)) preset = "low"; // saved balanced kept
-        int fpsCap = (in != null && in.hasExtra("fps_cap")) ? in.getIntExtra("fps_cap", 30) : Launcher.fpsCap(prefs);
+        int fpsCap = (in != null && in.hasExtra("fps_cap")) ? in.getIntExtra("fps_cap", 30) : Launcher.fpsCap(this, prefs);
         if (fpsCap != 30 && fpsCap != 60 && fpsCap != 90 && fpsCap != 120) fpsCap = 30;
+        if (lowEnd.effective) fpsCap = 30;
         nativeSetenv("W64_GFX_PRESET", preset);
         nativeSetenv("W64_FPS_CAP", String.valueOf(fpsCap));
+        nativeSetenv("W64_LOWEND", lowEnd.effective ? "1" : "0");
+        nativeSetenv("W64_LOWEND_MODE", lowEnd.mode);
+        nativeSetenv("W64_LOWEND_REASON", lowEnd.reason);
         /* gfx-real-v1/winfg-v1/upscale-v1: always explicit on or off, so
          * a stale env can never enable a path. Language is the one
          * exception: "game" sets NO env, preserving the old stub and
          * the language saved in-game. */
-        String aa = (in != null && in.hasExtra("aa_mode")) ? in.getStringExtra("aa_mode") : Launcher.aaMode(prefs);
+        String aa = (in != null && in.hasExtra("aa_mode")) ? in.getStringExtra("aa_mode") : Launcher.aaMode(this, prefs);
         if (!"off".equals(aa) && !"smaa".equals(aa)) aa = "taa";
         boolean motionBlur = (in != null && in.hasExtra("motion_blur")) ? in.getBooleanExtra("motion_blur", false)
                 : prefs.getBoolean(Launcher.PREF_MOTION_BLUR, false);
@@ -769,6 +787,11 @@ public class SottrActivity extends SDLActivity {
         if (!"sgsr1".equals(upscale) && !"fsr1".equals(upscale)) upscale = "off";
         String sharpen = (in != null && in.hasExtra("upscale_sharpen")) ? in.getStringExtra("upscale_sharpen") : Launcher.sharpenMode(prefs);
         if (!"low".equals(sharpen) && !"high".equals(sharpen)) sharpen = "default";
+        if (lowEnd.effective) {
+            aa = "off"; motionBlur = false; dof = false; winfg = false;
+            upscale = panelEarly[0] <= 1920 ? "sgsr1" : "off";
+            if ("sgsr1".equals(upscale)) sharpen = "low";
+        }
         nativeSetenv("W64_AA_MODE", aa);
         nativeSetenv("W64_MOTION_BLUR", motionBlur ? "1" : "0");
         nativeSetenv("W64_DOF", dof ? "1" : "0");
@@ -793,9 +816,11 @@ public class SottrActivity extends SDLActivity {
         nativeSetenv("W64_PERF_CACHE", perfCache ? "1" : "0");
         /* Graphics compression switches: each its own env, native forces the
          * matching game registry value at launch (see sottr_apply_gfx_switches). */
-        nativeSetenv("W64_GFX_SCALE", String.valueOf(
-                (in != null && in.hasExtra("gfx_scale")) ? in.getIntExtra("gfx_scale", 75)
-                        : prefs.getInt(Launcher.PREF_GFX_SCALE, 75)));
+        int gfxScale = (in != null && in.hasExtra("gfx_scale")) ? in.getIntExtra("gfx_scale", 75)
+                : Launcher.gfxScale(this, prefs);
+        if (gfxScale != 50 && gfxScale != 75 && gfxScale != 100) gfxScale = 75;
+        if (lowEnd.effective) gfxScale = 50;
+        nativeSetenv("W64_GFX_SCALE", String.valueOf(gfxScale));
         String[][] gfxSwitches = {
             {"gfx_tex_low", Launcher.PREF_GFX_TEX_LOW, "W64_GFX_TEX_LOW"},
             {"gfx_shadow_low", Launcher.PREF_GFX_SHADOW_LOW, "W64_GFX_SHADOW_LOW"},
@@ -816,11 +841,19 @@ public class SottrActivity extends SDLActivity {
         nativeSetenv("W64_PERF_TWEAKS",
                 (perfAsync || perfAffinity || perfLatency || perfCache) ? "1" : "0");
         android.view.WindowManager.LayoutParams lp = getWindow().getAttributes();
-        /* Most 120 Hz OLED panels reject 30 Hz and fall back to 120 Hz; request 60 Hz (exact 2x divider) for 30 FPS. */
-        /* Win-FG on: panel must show both frames (2x cap, max 120). */
-        lp.preferredRefreshRate = winfg ? (float) Math.min(120, fpsCap * 2)
-                : (fpsCap <= 30) ? 60f : (float) fpsCap;
+        /* lowend-v1 present pacing: panel refresh = min(120, 2*cap)
+         * always (30->60 exact divider on 120 Hz OLEDs that reject
+         * 30 Hz, 60->120 headroom, Win-FG shows both frames). */
+        int panelRefresh = Math.min(120, fpsCap * 2);
+        lp.preferredRefreshRate = (float) panelRefresh;
         getWindow().setAttributes(lp);
+        nativeSetenv("W64_PANEL_REFRESH", String.valueOf(panelRefresh));
+        Log.i("SOTTRRecomp", "[lowend-v1] lowend=" + lowEnd.mode
+                + " effective=" + (lowEnd.effective ? 1 : 0)
+                + " reason=" + lowEnd.reason + " cap=" + fpsCap
+                + " refresh=" + panelRefresh + " scale=" + gfxScale
+                + " aa=" + aa + " winfg=" + (winfg ? "x2" : "off")
+                + " upscale=" + upscale + " sharpen=" + sharpen);
 
         /* Vulkan driver selection (Auto / Bundled Turnip / System / Custom .zip/.so) */
         File vkTmp = new File(getCacheDir(), "adrenotools");

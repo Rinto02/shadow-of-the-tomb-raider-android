@@ -589,7 +589,10 @@ bool ensure_fg(VkQueue queue) {
     cfg.enabled = true;
     cfg.model = 3;
     cfg.multiplier = 2;
-    cfg.perfPreset = 1;   // Balanced: flow at 1/4 res (upstream default)
+    /* lowend-v1: Smooth/Low-end forces Win-FG off at launch; if the
+     * player re-enables it there, use the cheap perf preset (2). */
+    const char* le = std::getenv("W64_LOWEND");
+    cfg.perfPreset = (le && std::strcmp(le, "1") == 0) ? 2 : 1; // 1=Balanced flow 1/4 res
     fg->configure(cfg);
     if (!fg->init(&g.ddisp, &g.idisp, g.phys, g.device, g.pool_family, queue)) {
       disable_fg("Win-FG engine init failed");
@@ -604,8 +607,9 @@ bool ensure_fg(VkQueue queue) {
     return false;
   }
   g.fg_extent = work_extent();
-  WLOG("winfg-v1 ready %ux%u format %d x2 model=3 perf=balanced",
-       g.fg_extent.width, g.fg_extent.height, int(g.format));
+  WLOG("winfg-v1 ready %ux%u format %d x2 model=3 perf-preset=%d",
+       g.fg_extent.width, g.fg_extent.height, int(g.format),
+       (std::getenv("W64_LOWEND") && std::strcmp(std::getenv("W64_LOWEND"), "1") == 0) ? 2 : 1);
   return true;
 }
 

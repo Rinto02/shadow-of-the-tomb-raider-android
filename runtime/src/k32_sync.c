@@ -949,13 +949,17 @@ static inline int32_t sem_post_fast(wobj_t *o, int32_t add)
     return prev;
 }
 
+/* lowend-v1: the short-spin (low-power) sync path is gated by
+ * Smooth/Low-end mode only, not by the FPS cap. Coupling it to
+ * cap<=30 made every stable-30 player pay futex wake latency on
+ * contended semaphores/events; flagship 30 FPS keeps the full spin,
+ * low-end phones keep the heat-saving short spin. */
 static inline int w64_low_power_mode(void)
 {
     static int cached = -1;
     if (__builtin_expect(cached < 0, 0)) {
-        const char *fe = getenv("W64_FPS_CAP");
-        int fcap = (fe && *fe) ? atoi(fe) : 0;
-        cached = (fcap > 0 && fcap <= 30) ? 1 : 0;
+        const char *le = getenv("W64_LOWEND");
+        cached = (le && !strcmp(le, "1")) ? 1 : 0;
     }
     return cached;
 }

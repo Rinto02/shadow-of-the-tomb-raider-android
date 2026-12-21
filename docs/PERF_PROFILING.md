@@ -1,10 +1,15 @@
-# perf-profile-v1 (diagnostic branch only)
+# perf-profile-v1 (opt-in diagnostic, default OFF)
 
-Not a release and not a performance fix. Based on v1.2.0 modern DXVK
-2.7.1, with aggregate 5-second `[perf-profile-v1]` summaries in the
-normal exported log. No guest addresses or function census, no
+Not a performance fix. Based on v1.2.0 modern DXVK 2.7.1, with
+aggregate 5-second `[perf-profile-v1]` summaries in the normal
+exported log. No guest addresses or function census, no
 per-frame/per-draw logging, no graphics or gameplay behavior change.
-`SOTTR_PERF_PROFILE=0` disables the counters/reporter.
+Since lowend-v1 the profiler is **opt-in**: it runs only with
+`SOTTR_PERF_PROFILE=1` (e.g. via `debug.sottrrecomp.env`); unset, `0`
+or any other value keeps counters and the reporter thread off, and
+the disabled check at call sites is one cached-flag load. A normal
+launch log therefore has no `[perf-profile-v1]` lines and the
+`[lowend-v1]` header line reads `perf-profile=off`.
 
 Measured: successful-present FPS and interval avg/p50/p95/max; DXGI
 Present wall time excluding the pacer; pacer; Win-FG cadence sleep;

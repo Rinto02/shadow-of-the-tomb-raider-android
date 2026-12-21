@@ -11,7 +11,15 @@ enum {
     W64_PERF_WAIT, W64_PERF_SLEEP_API, W64_PERF_FILE_IO,
     W64_PERF_PRESENT_HOST, W64_PERF_PRESENT_COM, W64_PERF_NCAT
 };
-int w64_perf_enabled(void);
+/* Opt-in only (SOTTR_PERF_PROFILE=1): the cached flag is read inline
+ * so the disabled path at every call site is one volatile load, no
+ * function call / atomic / getenv. -1 = not resolved yet. */
+extern volatile int w64_perf_on_cached;
+int w64_perf_enabled_slow(void);
+static inline int w64_perf_enabled(void) {
+    int v = w64_perf_on_cached;
+    return v >= 0 ? v : w64_perf_enabled_slow();
+}
 void w64_perf_add(int cat, uint64_t ns);
 void w64_perf_frame(uint64_t now_ns);
 void w64_perf_bad_present(void);
