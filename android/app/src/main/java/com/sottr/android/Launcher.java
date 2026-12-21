@@ -839,7 +839,7 @@ public class Launcher extends Activity {
                 .setTitle(R.string.save_import_confirm_title)
                 .setMessage(R.string.save_import_confirm_body)
                 .setPositiveButton(R.string.save_import_confirm_yes, (d, w) -> importSaves(uri))
-                .setNegativeButton(android.R.string.cancel, null)
+                .setNegativeButton(R.string.btn_cancel, null)
                 .show();
     }
 
