@@ -160,6 +160,7 @@ static void *game_thread(void *arg)
 
 static SDL_Window *g_win;
 static SDL_AudioStream *g_astream;
+static float *g_delay_ring_fwd; static int g_delay_cap_fwd, g_delay_ch_fwd; /* cutscene-sync-v1 */
 static int g_ach = 2;
 static pthread_mutex_t g_audio_mu = PTHREAD_MUTEX_INITIALIZER;
 
@@ -183,6 +184,8 @@ static bool SDLCALL app_lifecycle_watch(void *userdata, SDL_Event *e)
         if (g_astream) {
             SDL_PauseAudioStreamDevice(g_astream);
             SDL_ClearAudioStream(g_astream);
+            if (g_delay_ring_fwd && g_delay_cap_fwd > 0)
+                memset(g_delay_ring_fwd, 0, (size_t)g_delay_cap_fwd * (g_delay_ch_fwd > 0 ? g_delay_ch_fwd : 2) * sizeof(float));
         }
         w64_user32_post_input(WM_ACTIVATEAPP, 0, 0);
         stop_hw_rumble();
@@ -201,8 +204,26 @@ static bool SDLCALL app_lifecycle_watch(void *userdata, SDL_Event *e)
     return true;
 }
 
-/* ---- audio: WASAPI -> single smooth SDL3 stereo float stream ---- */
+/* ---- audio: WASAPI/XAudio2 -> single smooth SDL3 stereo float stream ---- */
 static int g_dev_frames = 1024;
+/* cutscene-sync-v1 (issue #4): optional fixed audio delay line.
+ * Reporter: gameplay/small scenes in sync, actual (in-engine, Bink is
+ * stubbed/skipped) cutscenes audio ahead / video behind at GPU-bound
+ * 11-17 FPS. Two code-side contributors are levers, neither proven as
+ * THE cause: (1) queued video frames (dxgi.maxFrameLatency, restored
+ * to 1 at cap<=30 below -- lowend-v1 forcing 2 added a frame of video
+ * delay, ~60-90 ms at his FPS), (2) a constant audio/video offset,
+ * which this delay line can cancel. Default 0 = byte-identical audio
+ * path, so gameplay sync cannot regress. A growing drift (animation
+ * advancing per rendered frame while audio runs realtime) would NOT
+ * be fixed by a fixed delay -- the A/B in issue #4 separates the two:
+ * constant offset improves at one delay value, growing drift does not.
+ * W64_AUDIO_DELAY_MS from the launcher row (0/100/200/300); the
+ * debug.sottrrecomp.env property may override it for finer A/B. */
+static int g_audio_delay_ms;
+static float *g_delay_ring;      /* interleaved float, g_delay_cap frames */
+static int g_delay_cap, g_delay_pos;
+static pthread_mutex_t g_delay_mu = PTHREAD_MUTEX_INITIALIZER;
 int w64_audio_sink_open(int rate, int channels)
 {
     pthread_mutex_lock(&g_audio_mu);
@@ -228,6 +249,22 @@ int w64_audio_sink_open(int rate, int channels)
         return -1;
     }
     g_ach = channels;
+    {
+        const char *de = getenv("W64_AUDIO_DELAY_MS");
+        int dms = de ? atoi(de) : 0;
+        if (dms < 0) dms = 0;
+        if (dms > 1000) dms = 1000;
+        g_audio_delay_ms = dms;
+        g_delay_cap = dms ? (rate * dms) / 1000 : 0;
+        g_delay_pos = 0;
+        free(g_delay_ring);
+        g_delay_ring = g_delay_cap
+            ? calloc((size_t)g_delay_cap * (size_t)channels, sizeof(float)) : NULL;
+        if (g_delay_cap && !g_delay_ring) { g_delay_cap = 0; g_audio_delay_ms = 0; }
+        g_delay_ring_fwd = g_delay_ring;
+        g_delay_cap_fwd = g_delay_cap;
+        g_delay_ch_fwd = channels;
+    }
     SDL_AudioSpec dev_spec = { 0 };
     int dev_frames = 0;
     SDL_AudioDeviceID dev_id = SDL_GetAudioStreamDevice(g_astream);
@@ -236,11 +273,42 @@ int w64_audio_sink_open(int rate, int channels)
     w64_log("[android] audio opened: driver=%s dev=%dHz %dch frames=%d (req=%dHz %dch) ll=%d",
             SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "?",
             dev_spec.freq, dev_spec.channels, g_dev_frames, rate, channels, low_latency);
+    /* Bounded (once per launch), survives loggers-off: the proof line
+     * issue #4's A/B is judged by, together with proof-v2 window-fps. */
+    w64_log_error("[cutscene-sync-v1] audio-delay-ms=%d delay-frames=%d rate=%d dev-frames=%d ll=%d",
+                  g_audio_delay_ms, g_delay_cap, rate, g_dev_frames, low_latency);
     SDL_ResumeAudioStreamDevice(g_astream);
     pthread_mutex_unlock(&g_audio_mu);
     return 0;
 }
-void w64_audio_sink_write(const float *frames, int n) { if (g_astream) SDL_PutAudioStreamData(g_astream, frames, n * g_ach * (int)sizeof(float)); }
+void w64_audio_sink_write(const float *frames, int n)
+{
+    if (!g_astream || n <= 0) return;
+    if (!g_delay_cap || !g_delay_ring) {
+        SDL_PutAudioStreamData(g_astream, frames, n * g_ach * (int)sizeof(float));
+        return;
+    }
+    /* Delay line: emit the oldest n frames, store the new ones.
+     * Chunked so a write larger than the ring still works. */
+    pthread_mutex_lock(&g_delay_mu);
+    int done = 0;
+    while (done < n) {
+        int chunk = n - done;
+        if (chunk > g_delay_cap - g_delay_pos) chunk = g_delay_cap - g_delay_pos;
+        float tmp[2048];
+        int max_chunk = 2048 / (g_ach > 0 ? g_ach : 2);
+        if (chunk > max_chunk) chunk = max_chunk;
+        memcpy(tmp, g_delay_ring + (size_t)g_delay_pos * g_ach,
+               (size_t)chunk * g_ach * sizeof(float));
+        memcpy(g_delay_ring + (size_t)g_delay_pos * g_ach,
+               frames + (size_t)done * g_ach,
+               (size_t)chunk * g_ach * sizeof(float));
+        SDL_PutAudioStreamData(g_astream, tmp, chunk * g_ach * (int)sizeof(float));
+        g_delay_pos = (g_delay_pos + chunk) % g_delay_cap;
+        done += chunk;
+    }
+    pthread_mutex_unlock(&g_delay_mu);
+}
 int w64_audio_sink_queued(void) { return g_astream ? SDL_GetAudioStreamQueued(g_astream) / (g_ach * (int)sizeof(float)) : 0; }
 int w64_audio_sink_dev_frames(void) { return g_dev_frames; }
 
@@ -941,13 +1009,18 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[])
              * default False, upstream warns it can cause rendering
              * issues, no SOTTR profile asks for it. GPL and every
              * other option stay upstream default.
-             * lowend-v1 switch semantics: dxgi.maxFrameLatency=2 at
-             * every cap (was 1 at cap 30, which serialised present
-             * against the pacer; 2 above 30 is unchanged, low-end
-             * also 2). No syncInterval or other unverified option is
+             * cutscene-sync-v1 switch semantics: dxgi.maxFrameLatency
+             * =1 at cap<=30 when the Low Frame Latency switch is on
+             * (the reporter's v1138 profile), else 2. lowend-v1 had
+             * forced 2 at every cap, adding one queued video frame
+             * (~60-90 ms at 11-17 FPS) in front of realtime audio --
+             * the wrong direction for issue #4's audio-ahead cutscenes.
+             * Trade-off, stated: 1 can serialise present against the
+             * pacer; the switch off restores 2. No syncInterval or
+             * other unverified option is
              * written. Async on caps compiler threads at 4 (below),
              * async off = 1; cache is Mesa size only, env above. */
-            sync_latency = 2;
+            sync_latency = (fcap0 <= 30 && perf_on("W64_PERF_LATENCY")) ? 1 : 2;
             fprintf(cf,
                 "d3d11.disableMsaa = True\n"
                 "d3d11.floatControls = False\n"

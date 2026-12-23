@@ -50,7 +50,7 @@ jobs:
       # Source invariants only (mapping, HERBS wheel, Native default,
       # EN/DE strings); cheap, and before any expensive build step.
       - name: Check native touch invariants (sottr-native-touch-v1)
-        run: python3 tools/check_native_touch.py && python3 tests/check_upscale_spirv.py && python3 tools/check_save_transfer.py && python3 tools/check_lowend.py
+        run: python3 tools/check_native_touch.py && python3 tests/check_upscale_spirv.py && python3 tools/check_save_transfer.py && python3 tools/check_lowend.py && python3 tools/check_cutscene_sync.py
 
       - name: Free runner disk space
         run: |
@@ -278,6 +278,9 @@ jobs:
           grep -m1 -F 'proof-v2 surface buffers=' /tmp/libmain.strings
           grep -m1 -F 'proof-v2 switches async=partial' /tmp/libmain.strings
           grep -m1 -F '[lowend-v1] lowend=%s effective=%d reason=%s cap=%d refresh=%s sync=%d' /tmp/libmain.strings
+          grep -m1 -F '[cutscene-sync-v1] audio-delay-ms=%d' /tmp/libmain.strings
+          grep -m1 -F 'W64_AUDIO_DELAY_MS' /tmp/libmain.strings
+          grep -m1 -F 'audio_delay_ms' /tmp/dex.strings
           grep -m1 -F 'lowend-v1 reporting %d/%ld logical CPUs' /tmp/libmain.strings
           grep -m1 -F 'dxgi.maxFrameLatency = %d' /tmp/libmain.strings
           grep -m1 -F 'dxvk.numCompilerThreads = %d' /tmp/libmain.strings

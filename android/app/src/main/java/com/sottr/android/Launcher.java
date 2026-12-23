@@ -214,7 +214,13 @@ public class Launcher extends Activity {
     static final String PREF_PERF = "perf_tweaks"; // legacy master switch: default for the split switches below
     static final String PREF_PERF_ASYNC = "perf_async";       // partial on 2.7.1: compiler threads capped at 4 vs 1 (no DXVK_ASYNC)
     static final String PREF_PERF_AFFINITY = "perf_affinity"; // pin game threads to big cores
-    static final String PREF_PERF_LATENCY = "perf_latency";   // retained switch; lowend-v1 fixes dxgi.maxFrameLatency=2 at every cap
+    static final String PREF_PERF_LATENCY = "perf_latency";   // cutscene-sync-v1: on + cap<=30 -> dxgi.maxFrameLatency=1, else 2
+    static final String PREF_AUDIO_DELAY = "audio_delay_ms"; // cutscene-sync-v1: int 0|100|200|300, default 0
+    static int audioDelayMs(SharedPreferences p) {
+        int v;
+        try { v = p.getInt(PREF_AUDIO_DELAY, 0); } catch (Exception e) { return 0; }
+        return (v == 100 || v == 200 || v == 300) ? v : 0;
+    }
     static final String PREF_PERF_CACHE = "perf_cache";       // partial on 2.7.1: Mesa cache size only (no DXVK on-disk cache)
 
     /** Split perf switch value; unset switches inherit the old master toggle (default on). */
@@ -268,7 +274,7 @@ public class Launcher extends Activity {
     private RowButton play, importBtn, packBtn;
     private RowButton presetBtn, resBtn, fpsBtn, hudBtn, touchBtn, drvBtn, importDrvBtn, removeDrvBtn, clearJitBtn, copyLogBtn, exportLogBtn;
     private RowButton exportSavesBtn, importSavesBtn;
-    private RowButton perfAsyncBtn, perfAffinityBtn, perfLatencyBtn, perfCacheBtn;
+    private RowButton perfAsyncBtn, perfAffinityBtn, perfLatencyBtn, perfCacheBtn, audioDelayBtn;
     private RowButton aaBtn, motionBlurBtn, dofBtn, winfgBtn, upscaleBtn, sharpenBtn, langBtn;
     private RowButton lowendBtn;
     private RowButton gfxScaleBtn, gfxTexBtn, gfxShadowBtn, gfxContactBtn, gfxAoBtn,
@@ -603,6 +609,9 @@ public class Launcher extends Activity {
         perfAsyncBtn.setRow(getString(R.string.label_perf_async), onOff(perfPref(p, PREF_PERF_ASYNC)), null);
         perfAffinityBtn.setRow(getString(R.string.label_perf_affinity), onOff(perfPref(p, PREF_PERF_AFFINITY)), null);
         perfLatencyBtn.setRow(getString(R.string.label_perf_latency), onOff(perfPref(p, PREF_PERF_LATENCY)), null);
+        audioDelayBtn.setRow(getString(R.string.label_audio_delay),
+                audioDelayMs(p) == 0 ? getString(R.string.hud_off) : audioDelayMs(p) + " ms",
+                getString(R.string.audio_delay_detail));
         perfCacheBtn.setRow(getString(R.string.label_perf_cache), onOff(perfPref(p, PREF_PERF_CACHE)), null);
         gfxScaleBtn.setRow(getString(R.string.label_resolution_scale), gfxScale(this, p) + "%", null);
         gfxTexBtn.setRow(getString(R.string.label_gfx_tex), onOff(gfxPref(p, PREF_GFX_TEX_LOW)), null);
@@ -752,6 +761,7 @@ public class Launcher extends Activity {
           .append(",affinity:").append(perfPref(p, PREF_PERF_AFFINITY) ? 1 : 0)
           .append(",latency:").append(perfPref(p, PREF_PERF_LATENCY) ? 1 : 0)
           .append(",cache:").append(perfPref(p, PREF_PERF_CACHE) ? 1 : 0)
+          .append(" cutscene-sync-v1 audio-delay-ms=").append(audioDelayMs(p))
           .append(" lang=").append(gameLang(p))
           .append(" driver=").append(p.getString(VulkanDriverManager.PREF_DRIVER_MODE, "auto"))
           .append(" hud=").append(p.getBoolean(PREF_HUD, true) ? 1 : 0)
@@ -1691,6 +1701,13 @@ public class Launcher extends Activity {
         perfAsyncBtn = perfSwitchButton(PREF_PERF_ASYNC);
         perfAffinityBtn = perfSwitchButton(PREF_PERF_AFFINITY);
         perfLatencyBtn = perfSwitchButton(PREF_PERF_LATENCY);
+        java.util.function.IntConsumer adjustAudioDelay = dir -> {
+            SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+            int[] vals = {0, 100, 200, 300};
+            p.edit().putInt(PREF_AUDIO_DELAY, cycleValue(vals, audioDelayMs(p), dir)).apply();
+            updateSettingButtons();
+        };
+        audioDelayBtn = settingButton(v -> adjustAudioDelay.accept(1), adjustAudioDelay);
         perfCacheBtn = perfSwitchButton(PREF_PERF_CACHE);
         java.util.function.IntConsumer adjustScale = dir -> {
             SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
@@ -1867,6 +1884,7 @@ public class Launcher extends Activity {
         addFeature(gfxPage, SCREEN_GRAPHICS, perfAsyncBtn);
         addFeature(gfxPage, SCREEN_GRAPHICS, perfAffinityBtn);
         addFeature(gfxPage, SCREEN_GRAPHICS, perfLatencyBtn);
+        addFeature(gfxPage, SCREEN_GRAPHICS, audioDelayBtn);
         addFeature(gfxPage, SCREEN_GRAPHICS, perfCacheBtn);
         gfxPage.addView(sectionLabel(R.string.sec_vulkan));
         addFeature(gfxPage, SCREEN_GRAPHICS, drvBtn);
@@ -2162,6 +2180,7 @@ public class Launcher extends Activity {
         i.putExtra("perf_async", perfPref(p, PREF_PERF_ASYNC));
         i.putExtra("perf_affinity", perfPref(p, PREF_PERF_AFFINITY));
         i.putExtra("perf_latency", perfPref(p, PREF_PERF_LATENCY));
+        i.putExtra("audio_delay_ms", audioDelayMs(p));
         i.putExtra("perf_cache", perfPref(p, PREF_PERF_CACHE));
         i.putExtra("gfx_scale", effectiveGfxScale(this, p));
         i.putExtra("gfx_tex_low", gfxPref(p, PREF_GFX_TEX_LOW));

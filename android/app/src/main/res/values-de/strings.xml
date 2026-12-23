@@ -211,7 +211,9 @@
     <string name="label_gfx_lod">Detailstufe Niedrig</string>
     <string name="label_perf_async">Shader-Compiler-Threads (4)</string>
     <string name="label_perf_affinity">Big-Core CPU-Affinität</string>
-    <string name="label_perf_latency">Frame-Latenz Sync 2</string>
+    <string name="label_perf_latency">Niedrige Frame-Latenz (30 FPS)</string>
+    <string name="label_audio_delay">Audio-Verzögerung (Cutscene-Sync)</string>
+    <string name="audio_delay_detail">Nur wenn Cutscene-Stimmen dem Bild vorauslaufen. Aus lässt Gameplay-Audio unverändert.</string>
     <string name="label_perf_cache">Mesa Shader-Cache</string>
     <string name="label_driver">Vulkan-Treiber</string>
     <string name="label_hud">HUD</string>

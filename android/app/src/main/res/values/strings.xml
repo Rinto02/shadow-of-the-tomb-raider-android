@@ -211,7 +211,9 @@
     <string name="label_gfx_lod">Level of Detail Low</string>
     <string name="label_perf_async">Shader Compiler Threads (4)</string>
     <string name="label_perf_affinity">Big-Core CPU Affinity</string>
-    <string name="label_perf_latency">Frame Latency Sync 2</string>
+    <string name="label_perf_latency">Low Frame Latency (30 FPS)</string>
+    <string name="label_audio_delay">Audio Delay (Cutscene Sync)</string>
+    <string name="audio_delay_detail">Only if cutscene voices run ahead of the picture. Off keeps gameplay audio unchanged.</string>
     <string name="label_perf_cache">Mesa Shader Cache</string>
     <string name="label_driver">Vulkan Driver</string>
     <string name="label_hud">HUD</string>

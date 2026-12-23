@@ -70,9 +70,9 @@ check('nativeSetenv("W64_LOWEND"' in activity, "W64_LOWEND env not set")
 check("panelEarly[0] <= 1920" in activity, "low-end SGSR1 panel guard missing")
 
 main_c = code(read("android/native/android_main.c"))
-check("sync_latency = 2" in main_c, "dxgi.maxFrameLatency must be 2 at every cap")
-check("maxFrameLatency = %d" in main_c and "? 1 : 2" not in main_c,
-      "maxFrameLatency=1 at cap 30 is back")
+check('sync_latency = (fcap0 <= 30 && perf_on("W64_PERF_LATENCY")) ? 1 : 2' in main_c,
+      "cutscene-sync-v1: maxFrameLatency must be 1 at cap<=30 with latency switch on, else 2")
+check("maxFrameLatency = %d" in main_c, "maxFrameLatency conf line missing")
 check("perf_on(\"W64_PERF_ASYNC\") ? 4 : 1" in main_c,
       "async compiler-thread default cap 4 missing")
 check("W64_DXVK_COMPILER_THREADS" in main_c, "compiler-thread override removed")

@@ -813,6 +813,10 @@ public class SottrActivity extends SDLActivity {
         nativeSetenv("W64_PERF_ASYNC", perfAsync ? "1" : "0");
         nativeSetenv("W64_PERF_AFFINITY", perfAffinity ? "1" : "0");
         nativeSetenv("W64_PERF_LATENCY", perfLatency ? "1" : "0");
+        int audioDelayMs = (in != null && in.hasExtra("audio_delay_ms"))
+                ? in.getIntExtra("audio_delay_ms", 0) : Launcher.audioDelayMs(prefs);
+        if (audioDelayMs != 100 && audioDelayMs != 200 && audioDelayMs != 300) audioDelayMs = 0;
+        nativeSetenv("W64_AUDIO_DELAY_MS", String.valueOf(audioDelayMs)); // cutscene-sync-v1, debug prop may override
         nativeSetenv("W64_PERF_CACHE", perfCache ? "1" : "0");
         /* Graphics compression switches: each its own env, native forces the
          * matching game registry value at launch (see sottr_apply_gfx_switches). */
