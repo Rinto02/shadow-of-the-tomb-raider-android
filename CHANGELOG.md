@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased — import verification + storage wording
+## v1.3.0 (2027-01-01) — all issue fixes on main, loggers off
 
+- Save import/export (#6), cutscene audio-sync + low frame latency (#4), low-end mode. Loggers off by default (W64_LOG=1 opt-in, DXVK none); crash/fatal kept. Install in place, do not uninstall.
 - **lowend-v1 low-end + flagship FPS batch (device-unproven, no FPS claim):** perf profiler opt-in (`SOTTR_PERF_PROFILE=1`, default off); reported CPUs decoupled from the FPS cap (`min(online,6)`, low-end 4, PEB census matches); short-spin sync gated by low-end mode instead of cap≤30; tiered untouched defaults (flagship/high-end 60 FPS + 540/100, low-end 30 + 540/50, middle 30 + 75; AA off untouched on Low/low-end; saved prefs untouched); Smooth/Low-end Auto/On/Off launcher row with launch overlay (lowest preset column, scale 50, AA/motion-blur/DOF/Win-FG off, SGSR1+low sharpen on panels ≤1920 wide, cap 30, affinity guard ≥4 cores, DXVK `maxDeviceMemory` 2048/1536, Win-FG perf preset 2 if re-enabled); panel refresh `min(120, 2×cap)`; DXVK `maxFrameLatency=2` at every cap; async compiler threads default-cap 4 (`W64_DXVK_COMPILER_THREADS` override kept). Diagnostic header logs actuals (`lowend=… effective=… reason=…`, `sync=`, `perf-profile=off`); the old unconditional `defaults-ab-v1` marker is gone. TSO default unchanged — `SE64_JIT_TSO=2` documented as unproven A/B only.
 
 - Folder/ZIP import now verifies every copied/extracted file in app storage at its expected size (plus the `SOTTR.exe` + `.tiger` install check) before reporting success, and a source ZIP is only removed after that verification passes; the result message says whether the ZIP was actually removed.
